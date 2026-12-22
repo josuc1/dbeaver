@@ -21,16 +21,22 @@ import org.eclipse.swt.custom.StyledText;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Text;
+import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
+import org.jkiss.dbeaver.model.DBConstants;
+import org.jkiss.dbeaver.model.DBUtils;
 import org.jkiss.dbeaver.model.data.DBDDisplayFormat;
 import org.jkiss.dbeaver.model.exec.DBCException;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
 import org.jkiss.dbeaver.model.exec.DBCExecutionPurpose;
 import org.jkiss.dbeaver.model.exec.DBCSession;
+import org.jkiss.dbeaver.model.preferences.DBPPreferenceStore;
 import org.jkiss.dbeaver.model.runtime.VoidProgressMonitor;
+import org.jkiss.dbeaver.runtime.DBWorkbench;
 import org.jkiss.dbeaver.ui.UIUtils;
 import org.jkiss.dbeaver.ui.controls.StyledTextUtils;
+import org.jkiss.dbeaver.ui.controls.resultset.ResultSetPreferences;
 import org.jkiss.dbeaver.ui.data.IValueController;
 
 /**
@@ -41,8 +47,25 @@ public class StringInlineEditor extends BaseValueEditor<Control> {
 
     private static final int MAX_STRING_LENGTH = 0xffff;
 
+    private boolean isNullValue;
+    
     public StringInlineEditor(IValueController controller) {
         super(controller);
+    }
+
+    @NotNull
+    private String getCustomNullText() {
+        if (valueController.getExecutionContext() != null) {
+            DBPPreferenceStore connStore = valueController.getExecutionContext().getDataSource().getContainer().getPreferenceStore();
+            if (connStore.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+                return connStore.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+            }
+        }
+        DBPPreferenceStore globalStore = DBWorkbench.getPlatform().getPreferenceStore();
+        if (globalStore.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+            return globalStore.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+        }
+        return DBConstants.NULL_VALUE_LABEL;
     }
 
     @Override
@@ -60,13 +83,26 @@ public class StringInlineEditor extends BaseValueEditor<Control> {
             editor.setEditable(!valueController.isReadOnly());
             editor.setFont(UIUtils.getMonospaceFont());
             StyledTextUtils.fillDefaultStyledTextContextMenu(editor);
+            editor.addPaintListener(e -> {
+                if (isNullValue && editor.getCharCount() == 0) {
+                    e.gc.setForeground(editor.getForeground());
+                    e.gc.setAlpha(128);
+                    e.gc.drawText(getCustomNullText(), editor.getLeftMargin(), editor.getTopMargin(), true);
+                }
+            });
+            editor.addModifyListener(e -> {
+                if (isNullValue) {
+                    isNullValue = false;
+                    editor.redraw();
+                }
+            });
             return editor;
         }
     }
 
     @Override
-    public void primeEditorValue(@Nullable Object value) throws DBException
-    {
+    public void primeEditorValue(@Nullable Object value) throws DBException {
+        isNullValue = DBUtils.isNullValue(value);
         final String strValue = valueController.getValueHandler().getValueDisplayString(
             valueController.getValueType(),
             value,
@@ -74,11 +110,15 @@ public class StringInlineEditor extends BaseValueEditor<Control> {
         );
         if (control instanceof Text text) {
             text.setText(strValue);
+            text.setMessage(isNullValue ? getCustomNullText() : "");
             if (valueController.getEditType() == IValueController.EditType.INLINE) {
                 text.selectAll();
             }
         } else if (control instanceof StyledText styledText) {
+            boolean wasNull = isNullValue;
             styledText.setText(strValue);
+            isNullValue = wasNull;
+            styledText.redraw();
             if (valueController.getEditType() == IValueController.EditType.INLINE) {
                 styledText.selectAll();
             }
@@ -99,7 +139,7 @@ public class StringInlineEditor extends BaseValueEditor<Control> {
             String strValue;
             if (control instanceof Text text) {
                 strValue = text.getText();
-            } else if (control instanceof StyledText styledText){
+            } else if (control instanceof StyledText styledText) {
                 strValue = styledText.getText();
             } else {
                 return null;

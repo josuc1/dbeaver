@@ -18,6 +18,7 @@ package org.jkiss.dbeaver.ui.data.editors;
 
 import org.eclipse.core.runtime.IAdaptable;
 import org.eclipse.jface.action.*;
+import org.eclipse.swt.custom.StyledText;
 import org.eclipse.swt.events.SelectionEvent;
 import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.graphics.Font;
@@ -30,6 +31,7 @@ import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
+import org.jkiss.dbeaver.model.DBConstants;
 import org.jkiss.dbeaver.model.DBPEvaluationContext;
 import org.jkiss.dbeaver.model.DBPMessageType;
 import org.jkiss.dbeaver.model.DBUtils;
@@ -47,6 +49,7 @@ import org.jkiss.dbeaver.model.struct.DBSTypedObject;
 import org.jkiss.dbeaver.runtime.DBWorkbench;
 import org.jkiss.dbeaver.ui.*;
 import org.jkiss.dbeaver.ui.controls.ProgressLoaderVisualizer;
+import org.jkiss.dbeaver.ui.controls.resultset.ResultSetPreferences;
 import org.jkiss.dbeaver.ui.controls.resultset.handler.ResultSetHandlerSwitchContentViewer;
 import org.jkiss.dbeaver.ui.controls.resultset.internal.ResultSetMessages;
 import org.jkiss.dbeaver.ui.data.IStreamValueEditor;
@@ -181,6 +184,9 @@ public class ContentPanelEditor extends BaseValueEditor<Control> implements IAda
                 control,
                 new StringContent(
                     valueController.getExecutionContext(), CommonUtils.toString(content)));
+            if (control != null && !control.isDisposed()) {
+                control.redraw();
+            }
         } else if (content instanceof DBDContent) {
             loadInService = !(content instanceof DBDContentCached);
             if (loadInService) {
@@ -276,6 +282,7 @@ public class ContentPanelEditor extends BaseValueEditor<Control> implements IAda
         }
 
         editorControl = streamEditor.createControl(valueController);
+        attachNullWatermark(editorControl);
 
         if (toolbarManager != null) {
             if (toolbarManager instanceof ToolBarManager) {
@@ -296,6 +303,38 @@ public class ContentPanelEditor extends BaseValueEditor<Control> implements IAda
         }
 
         return editorControl;
+    }
+
+    @NotNull
+    private String getCustomNullText() {
+        if (valueController.getExecutionContext() != null) {
+            DBPPreferenceStore connStore = valueController.getExecutionContext().getDataSource().getContainer().getPreferenceStore();
+            if (connStore.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+                return connStore.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+            }
+        }
+        DBPPreferenceStore globalStore = DBWorkbench.getPlatform().getPreferenceStore();
+        if (globalStore.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+            return globalStore.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+        }
+        return DBConstants.NULL_VALUE_LABEL;
+    }
+
+    private void attachNullWatermark(@Nullable Control root) {
+        if (root instanceof StyledText styledText) {
+            styledText.addPaintListener(e -> {
+                if (DBUtils.isNullValue(valueController.getValue()) && styledText.getCharCount() == 0) {
+                    e.gc.setForeground(styledText.getForeground());
+                    e.gc.setAlpha(128);
+                    e.gc.drawText(getCustomNullText(), styledText.getLeftMargin(), styledText.getTopMargin(), true);
+                }
+            });
+            styledText.addModifyListener(e -> styledText.redraw());
+        } else if (root instanceof Composite composite) {
+            for (Control child : composite.getChildren()) {
+                attachNullWatermark(child);
+            }
+        }
     }
 
     private void loadStringStreamManagers() throws DBException {

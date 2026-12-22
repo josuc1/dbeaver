@@ -93,6 +93,7 @@ import org.jkiss.utils.ArrayUtils;
 import org.jkiss.utils.CommonUtils;
 import org.jkiss.utils.Pair;
 import org.jkiss.utils.xml.XMLUtils;
+import org.jkiss.dbeaver.model.DBConstants;
 
 import java.net.MalformedURLException;
 import java.net.URL;
@@ -649,10 +650,16 @@ public class SpreadsheetPresentation extends AbstractPresentation
                     }
                 }
             }
-            String cellText = column.getValueRenderer().getValueDisplayString(
-                column.getAttribute(),
-                value,
-                settings.getFormat());
+            String cellText;
+            if (DBUtils.isNullValue(value)) {
+                cellText = getCustomNullText();
+            } else {
+                cellText = column.getValueRenderer().getValueDisplayString(
+                    column.getAttribute(),
+                    value,
+                    settings.getFormat());
+            }
+
             if (forceQuotes || (quoteCells && !CommonUtils.isEmpty(cellText))) {
                 if (forceQuotes || cellText.contains(columnDelimiter) || cellText.contains(rowDelimiter)) {
                     cellText = quoteString + cellText + quoteString;
@@ -662,7 +669,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
             if (copyHTML) html.append("<td>").append(XMLUtils.escapeXml(cellText)).append("</td> ");
 
             if (settings.isCut()) {
-                ResultSetRow row = getResultRowFromGrid (cell.col, cell.row);
+                ResultSetRow row = getResultRowFromGrid(cell.col, cell.row);
 
                 IValueController valueController = new SpreadsheetValueController(
                     controller,
@@ -1627,6 +1634,19 @@ public class SpreadsheetPresentation extends AbstractPresentation
     @NotNull
     public DBPPreferenceStore getPreferenceStore() {
         return controller.getPreferenceStore();
+    }
+
+    @NotNull
+    private String getCustomNullText() {
+        DBPPreferenceStore connStore = getPreferenceStore();
+        if (connStore.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+            return connStore.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+        }
+        DBPPreferenceStore globalStore = DBWorkbench.getPlatform().getPreferenceStore();
+        if (globalStore.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+            return globalStore.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+        }
+        return DBConstants.NULL_VALUE_LABEL;
     }
 
     @Override
@@ -2674,6 +2694,9 @@ public class SpreadsheetPresentation extends AbstractPresentation
                 return composite.toString();
             }
             try {
+                if (DBUtils.isNullValue(value)) {
+                    return getCustomNullText();
+                }
                 return attr.getValueRenderer().getValueDisplayString(
                     attr.getAttribute(),
                     value,

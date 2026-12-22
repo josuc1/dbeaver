@@ -21,9 +21,11 @@ import org.eclipse.swt.widgets.Button;
 import org.eclipse.swt.widgets.Combo;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
+import org.eclipse.swt.widgets.Text;
 import org.jkiss.code.NotNull;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.ModelPreferences;
+import org.jkiss.dbeaver.model.DBConstants;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.preferences.DBPPreferenceStore;
 import org.jkiss.dbeaver.runtime.DBWorkbench;
@@ -52,6 +54,7 @@ public class PrefPageResultSetPresentation extends TargetPrefPage {
     private Button rightJustifyNumbers;
     private Button rightJustifyDateTime;
     private Button autoCompleteProposal;
+    private Text nullTextEditor;
 
     public PrefPageResultSetPresentation() {
         super();
@@ -70,7 +73,8 @@ public class PrefPageResultSetPresentation extends TargetPrefPage {
             store.contains(ModelPreferences.RESULT_TRANSFORM_COMPLEX_TYPES) ||
             store.contains(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_NUMBERS) ||
             store.contains(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_DATETIME) ||
-            store.contains(ResultSetPreferences.RESULT_SET_FILTER_AUTO_COMPLETE_PROPOSIAL);
+            store.contains(ResultSetPreferences.RESULT_SET_FILTER_AUTO_COMPLETE_PROPOSIAL) ||
+            store.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT);
     }
 
     @Override
@@ -129,6 +133,11 @@ public class PrefPageResultSetPresentation extends TargetPrefPage {
                 DataEditorsMessages.pref_page_database_resultsets_label_auto_completion,
                 DataEditorsMessages.pref_page_database_resultsets_label_auto_completion_tip,
                 true, 2);
+            nullTextEditor = UIUtils.createLabelText(uiGroup,
+                DataEditorsMessages.pref_page_database_resultsets_label_null_value_text,
+                DBConstants.NULL_VALUE_LABEL
+            );
+            nullTextEditor.setToolTipText(DataEditorsMessages.pref_page_database_resultsets_label_null_value_text_tip);
         }
 
         return composite;
@@ -153,6 +162,7 @@ public class PrefPageResultSetPresentation extends TargetPrefPage {
             rightJustifyDateTime.setSelection(store.getBoolean(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_DATETIME));
             transformComplexTypes.setSelection(store.getBoolean(ModelPreferences.RESULT_TRANSFORM_COMPLEX_TYPES));
             autoCompleteProposal.setSelection(store.getBoolean(ResultSetPreferences.RESULT_SET_FILTER_AUTO_COMPLETE_PROPOSIAL));
+            nullTextEditor.setText(store.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT));
         } catch (Exception e) {
             log.warn(e);
         }
@@ -174,6 +184,12 @@ public class PrefPageResultSetPresentation extends TargetPrefPage {
             store.setValue(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_DATETIME, rightJustifyDateTime.getSelection());
             store.setValue(ModelPreferences.RESULT_TRANSFORM_COMPLEX_TYPES, transformComplexTypes.getSelection());
             store.setValue(ResultSetPreferences.RESULT_SET_FILTER_AUTO_COMPLETE_PROPOSIAL, autoCompleteProposal.getSelection());
+            String nullVal = nullTextEditor.getText();
+            if (DBConstants.NULL_VALUE_LABEL.equals(nullVal)) {
+                store.setToDefault(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+            } else {
+                store.setValue(ResultSetPreferences.RESULT_SET_NULL_TEXT, nullVal);
+            }
         } catch (Exception e) {
             log.warn(e);
         }
@@ -190,8 +206,9 @@ public class PrefPageResultSetPresentation extends TargetPrefPage {
         store.setToDefault(ResultSetPreferences.RESULT_SET_SHOW_CONNECTION_NAME);
         store.setToDefault(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_NUMBERS);
         store.setToDefault(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_DATETIME);
-        store.setToDefault(ModelPreferences.RESULT_TRANSFORM_COMPLEX_TYPES);  
+        store.setToDefault(ModelPreferences.RESULT_TRANSFORM_COMPLEX_TYPES);
         store.setToDefault(ResultSetPreferences.RESULT_SET_FILTER_AUTO_COMPLETE_PROPOSIAL);
+        store.setToDefault(ResultSetPreferences.RESULT_SET_NULL_TEXT);
     }
 
     @Override
@@ -213,6 +230,7 @@ public class PrefPageResultSetPresentation extends TargetPrefPage {
         rightJustifyNumbers.setSelection(store.getDefaultBoolean(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_NUMBERS));
         rightJustifyDateTime.setSelection(store.getDefaultBoolean(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_DATETIME));
         autoCompleteProposal.setSelection(store.getDefaultBoolean(ResultSetPreferences.RESULT_SET_FILTER_AUTO_COMPLETE_PROPOSIAL));
+        nullTextEditor.setText(store.getDefaultString(ResultSetPreferences.RESULT_SET_NULL_TEXT));
         super.performDefaults();
     }
 

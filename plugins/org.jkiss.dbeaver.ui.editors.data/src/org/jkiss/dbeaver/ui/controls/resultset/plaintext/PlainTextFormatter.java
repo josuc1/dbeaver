@@ -25,6 +25,7 @@ import org.jkiss.dbeaver.model.data.DBDAttributeBinding;
 import org.jkiss.dbeaver.model.data.DBDDisplayFormat;
 import org.jkiss.dbeaver.model.impl.data.DBDValueError;
 import org.jkiss.dbeaver.model.preferences.DBPPreferenceStore;
+import org.jkiss.dbeaver.runtime.DBWorkbench;
 import org.jkiss.dbeaver.ui.controls.resultset.ResultSetModel;
 import org.jkiss.dbeaver.ui.controls.resultset.ResultSetPreferences;
 import org.jkiss.dbeaver.ui.controls.resultset.ResultSetRow;
@@ -46,6 +47,7 @@ public class PlainTextFormatter {
     private boolean extraSpaces;
     private boolean lineNumbers;
     private boolean showNulls;
+    private String customNullText;
     private DBDDisplayFormat displayFormat;
     private int[] colWidths;
     private int startOffset;
@@ -66,10 +68,22 @@ public class PlainTextFormatter {
         extraSpaces = prefs.getBoolean(ResultSetPreferences.RESULT_TEXT_EXTRA_SPACES);
         lineNumbers = prefs.getBoolean(ResultSetPreferences.RESULT_TEXT_LINE_NUMBER);
         showNulls = prefs.getBoolean(ResultSetPreferences.RESULT_TEXT_SHOW_NULLS);
+        customNullText = resolveCustomNullText(prefs);
         displayFormat = DBDDisplayFormat.safeValueOf(prefs.getString(ResultSetPreferences.RESULT_TEXT_VALUE_FORMAT));
-        extraSpaces = prefs.getBoolean(ResultSetPreferences.RESULT_TEXT_EXTRA_SPACES);
         rightJustifyNumbers = prefs.getBoolean(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_NUMBERS);
         rightJustifyDateTime = prefs.getBoolean(ResultSetPreferences.RESULT_SET_RIGHT_JUSTIFY_DATETIME);
+    }
+
+    @NotNull
+    private static String resolveCustomNullText(@NotNull DBPPreferenceStore prefs) {
+        if (prefs.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+            return prefs.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+        }
+        DBPPreferenceStore globalStore = DBWorkbench.getPlatform().getPreferenceStore();
+        if (globalStore.contains(ResultSetPreferences.RESULT_SET_NULL_TEXT)) {
+            return globalStore.getString(ResultSetPreferences.RESULT_SET_NULL_TEXT);
+        }
+        return DBConstants.NULL_VALUE_LABEL;
     }
 
     public int[] getColWidths() {
@@ -97,7 +111,7 @@ public class PlainTextFormatter {
                 DBDAttributeBinding attr = attrs.get(i);
                 colWidths[i] = getAttributeName(attr).length() + extraSpacesNum;
                 if (showNulls && !attr.isRequired()) {
-                    colWidths[i] = Math.max(colWidths[i], DBConstants.NULL_VALUE_LABEL.length());
+                    colWidths[i] = Math.max(colWidths[i], customNullText.length());
                 }
                 for (ResultSetRow row : allRows) {
                     String displayString = this.getCellString(model, attr, row, displayFormat);
@@ -225,7 +239,7 @@ public class PlainTextFormatter {
             showNulls &&
             DBUtils.isNullValue(cellValue))
         {
-            displayString = DBConstants.NULL_VALUE_LABEL;
+            displayString = customNullText;
         }
 
         fixCellStringBuffer.setLength(0);
