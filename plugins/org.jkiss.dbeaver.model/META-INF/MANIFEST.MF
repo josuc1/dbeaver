@@ -108,6 +108,7 @@ Require-Bundle: org.eclipse.equinox.security;visibility:=reexport,
  org.apache.commons.jexl3;visibility:=reexport,
  com.github.jsqlparser;bundle-version="[5.3.0,5.4.0)";
  visibility:=reexport,
- org.jkiss.utils;visibility:=reexport
+ org.jkiss.utils;visibility:=reexport,
+ com.h2database
 Bundle-Localization: OSGI-INF/l10n/bundle
 Automatic-Module-Name: org.jkiss.dbeaver.model

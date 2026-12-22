@@ -43,6 +43,7 @@ public class QMRegistryImpl implements QMRegistry {
     private static final Log log = Log.getLog(QMRegistryImpl.class);
 
     private QMLogFileWriter logWriter;
+    private PersistentQMBrowser persistentBrowser;
     private QMExecutionHandler defaultHandler;
     private QMMCollectorImpl metaHandler;
     private final List<QMExecutionHandler> handlers = new ArrayList<>();
@@ -62,9 +63,19 @@ public class QMRegistryImpl implements QMRegistry {
             this.logWriter = new QMLogFileWriter();
             this.registerMetaListener(logWriter);
         }
+
+        this.persistentBrowser = new PersistentQMBrowser();
+        this.registerMetaListener(persistentBrowser);
     }
 
     public void dispose() {
+        flushPendingEvents();
+
+        if (this.persistentBrowser != null) {
+            this.unregisterMetaListener(persistentBrowser);
+            this.persistentBrowser = null;
+        }
+
         if (this.logWriter != null) {
             this.unregisterMetaListener(logWriter);
             this.logWriter.dispose();
@@ -83,7 +94,7 @@ public class QMRegistryImpl implements QMRegistry {
                 handlers.clear();
             }
         }
-      	defaultHandler = null;
+        defaultHandler = null;
     }
 
     public void flushPendingEvents() {
@@ -108,6 +119,9 @@ public class QMRegistryImpl implements QMRegistry {
     @NotNull
     @Override
     public synchronized QMEventBrowser getEventBrowser(boolean currentSessionOnly) {
+        if (persistentBrowser != null) {
+            return persistentBrowser;
+        }
         if (currentSessionOnly) {
             return defaultEventBrowser;
         }
@@ -184,10 +198,10 @@ public class QMRegistryImpl implements QMRegistry {
                     return method.invoke(this, args);
                 }
             } catch (Throwable e) {
-            // just ignore it
-            log.debug("Error executing QM method " + method, e);
-            return null;
-        }
+                // just ignore it
+                log.debug("Error executing QM method " + method, e);
+                return null;
+            }
         }
 
     }
