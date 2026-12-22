@@ -1091,6 +1091,21 @@ public class OracleDataSource extends JDBCDataSource implements DBPObjectStatist
         @Override
         protected void invalidateObjects(DBRProgressMonitor monitor, OracleDataSource owner, Iterator<OracleSchema> objectIter) {
             setListOrderComparator(DBUtils.<OracleSchema>nameComparator());
+            if (owner.publicSchema != null) {
+                boolean hasPublic = false;
+                for (OracleSchema schema : getCachedObjects()) {
+                    if (OracleConstants.USER_PUBLIC.equals(schema.getName())) {
+                        hasPublic = true;
+                        break;
+                    }
+                }
+                if (!hasPublic) {
+                    cacheObject(owner.publicSchema);
+                }
+            }
+            List<OracleSchema> sortedSchemas = new ArrayList<>(getCachedObjects());
+            sortedSchemas.sort(DBUtils.nameComparator());
+            setCache(sortedSchemas);
         }
     }
 
