@@ -874,6 +874,8 @@
         <key commandId="org.jkiss.dbeaver.ui.editors.sql.comment.single" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.eclipse.ui.defaultAcceleratorConfiguration" sequence="CTRL+/"/>
         <key commandId="org.jkiss.dbeaver.ui.editors.sql.comment.multi" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.eclipse.ui.defaultAcceleratorConfiguration" sequence="CTRL+SHIFT+/"/>
 
+        <key commandId="org.jkiss.dbeaver.ui.editors.sql.select.current.query" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.eclipse.ui.defaultAcceleratorConfiguration" sequence="SHIFT+F4"/>
+
         <key commandId="org.jkiss.dbeaver.ui.editors.sql.word.wrap" contextId="org.jkiss.dbeaver.ui.editors.sql" schemeId="org.eclipse.ui.defaultAcceleratorConfiguration" sequence="CTRL+ALT+SHIFT+W"/>
         <key commandId="org.jkiss.dbeaver.ui.editors.sql.rename" contextId="org.jkiss.dbeaver.ui.editors.sql.script" schemeId="org.eclipse.ui.defaultAcceleratorConfiguration" sequence="CTRL+F2"/>
 
@@ -1723,6 +1725,28 @@
         <factory adaptableType="org.jkiss.dbeaver.ui.editors.sql.format.sqlworkbenchj.SQLWorkbenchJFormatter" class="org.jkiss.dbeaver.ui.editors.sql.format.sqlworkbenchj.SQLWorkbenchJAdapterFactory">
             <adapter type="org.jkiss.dbeaver.ui.editors.sql.preferences.format.SQLFormatterConfigurator"/>
         </factory>
+    </extension>
+
+    <extension point="org.eclipse.ui.commands">
+        <command
+            id="org.jkiss.dbeaver.ui.editors.sql.select.current.query"
+            name="%command.org.jkiss.dbeaver.ui.editors.sql.select.current.query.name"
+            description="%command.org.jkiss.dbeaver.ui.editors.sql.select.current.query.description"
+            categoryId="org.jkiss.dbeaver.core.sql"/>
+    </extension>
+
+    <extension point="org.eclipse.ui.handlers">
+        <handler
+            commandId="org.jkiss.dbeaver.ui.editors.sql.select.current.query"
+            class="org.jkiss.dbeaver.ui.editors.sql.handlers.SelectCurrentQueryHandler">
+            <activeWhen>
+                <with variable="activeContexts">
+                    <iterate operator="or">
+                        <equals value="org.jkiss.dbeaver.ui.editors.sql"/>
+                    </iterate>
+                </with>
+            </activeWhen>
+        </handler>
     </extension>
 
 </plugin>
