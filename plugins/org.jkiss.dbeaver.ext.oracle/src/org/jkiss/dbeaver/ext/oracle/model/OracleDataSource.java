@@ -1046,7 +1046,14 @@ public class OracleDataSource extends JDBCDataSource implements DBPObjectStatist
             } else if (showAllSchemas) {
                 schemasQuery.append("U.USERNAME IS NOT NULL");
             } else {
-                schemasQuery.append("U.USERNAME IN (SELECT DISTINCT OWNER FROM ").append(OracleUtils.getAdminAllViewPrefix(session.getProgressMonitor(), owner, "OBJECTS")).append(")");
+                String tablesView = OracleUtils.getAdminAllViewPrefix(session.getProgressMonitor(), owner, "TABLES");
+                String viewsView = OracleUtils.getAdminAllViewPrefix(session.getProgressMonitor(), owner, "VIEWS");
+                String synonymsView = OracleUtils.getAdminAllViewPrefix(session.getProgressMonitor(), owner, "SYNONYMS");
+                schemasQuery.append("U.USERNAME IN (")
+                    .append("SELECT OWNER FROM ").append(tablesView)
+                    .append(" UNION ")
+                    .append("SELECT OWNER FROM ").append(viewsView)
+                    .append(")");
             }
 //                }
 
