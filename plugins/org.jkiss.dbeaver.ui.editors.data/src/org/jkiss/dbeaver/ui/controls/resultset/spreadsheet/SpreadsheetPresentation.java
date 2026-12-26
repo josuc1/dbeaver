@@ -18,6 +18,7 @@
 package org.jkiss.dbeaver.ui.controls.resultset.spreadsheet;
 
 import org.eclipse.jface.action.*;
+import org.eclipse.jface.layout.GridLayoutFactory;
 import org.eclipse.jface.text.IFindReplaceTarget;
 import org.eclipse.jface.viewers.ISelection;
 import org.eclipse.jface.viewers.ISelectionProvider;
@@ -28,6 +29,13 @@ import org.eclipse.swt.dnd.Clipboard;
 import org.eclipse.swt.dnd.HTMLTransfer;
 import org.eclipse.swt.dnd.TextTransfer;
 import org.eclipse.swt.dnd.Transfer;
+import org.eclipse.swt.dnd.DND;
+import org.eclipse.swt.dnd.DragSource;
+import org.eclipse.swt.dnd.DragSourceAdapter;
+import org.eclipse.swt.dnd.DragSourceEvent;
+import org.eclipse.swt.dnd.DropTarget;
+import org.eclipse.swt.dnd.DropTargetAdapter;
+import org.eclipse.swt.dnd.DropTargetEvent;
 import org.eclipse.swt.events.ControlAdapter;
 import org.eclipse.swt.events.ControlEvent;
 import org.eclipse.swt.events.KeyListener;
@@ -35,10 +43,13 @@ import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.graphics.*;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.RowData;
+import org.eclipse.swt.layout.RowLayout;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
+import org.eclipse.swt.widgets.Label;
 import org.eclipse.ui.menus.CommandContributionItem;
 import org.eclipse.ui.themes.ITheme;
 import org.eclipse.ui.views.properties.IPropertySheetPage;
@@ -59,6 +70,7 @@ import org.jkiss.dbeaver.model.impl.data.ResultSetHintContext;
 import org.jkiss.dbeaver.model.preferences.DBPPreferenceStore;
 import org.jkiss.dbeaver.model.runtime.VoidProgressMonitor;
 import org.jkiss.dbeaver.model.sql.SQLConstants;
+import org.jkiss.dbeaver.model.sql.SQLGroupingAttribute;
 import org.jkiss.dbeaver.model.sql.SQLUtils;
 import org.jkiss.dbeaver.model.struct.*;
 import org.jkiss.dbeaver.model.virtual.DBVEntityConstraint;
@@ -161,6 +173,48 @@ public class SpreadsheetPresentation extends AbstractPresentation
     private final Map<DBPDataKind, Color> dataTypesForegrounds = new IdentityHashMap<>();
     private DBDDisplayFormat gridValueFormat;
 
+    private static class GroupLevelSpec {
+        final DBDAttributeBinding attribute;
+        boolean ascending = true;
+
+        GroupLevelSpec(@NotNull DBDAttributeBinding attribute) {
+            this.attribute = attribute;
+        }
+    }
+
+    private static class GroupNode {
+        final int level;
+        final String attrName;
+        final String formattedValue;
+        final Object rawValue;
+        final List<GroupNode> subGroups = new ArrayList<>();
+        final List<ResultSetRow> leafRows = new ArrayList<>();
+        int totalRowCount;
+        boolean expanded = true;
+
+        GroupNode(int level, @NotNull String attrName, @NotNull String formattedValue, @Nullable Object rawValue) {
+            this.level = level;
+            this.attrName = attrName;
+            this.formattedValue = formattedValue;
+            this.rawValue = rawValue;
+        }
+
+        @NotNull
+        String getDisplayText() {
+            return (expanded ? "▼ " : "▶ ") + attrName + " = " + formattedValue + " (" + totalRowCount + ")";
+        }
+    }
+
+    private Composite groupByBar;
+    private org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.GroupingPanel linkedGroupingPanel;
+    private final List<GroupLevelSpec> groupLevels = new ArrayList<>();
+    private final List<GroupNode> rootGroupNodes = new ArrayList<>();
+    private final Map<ResultSetRow, Integer> groupedRowNumbers = new IdentityHashMap<>();
+
+    public void setLinkedGroupingPanel(@Nullable org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.GroupingPanel panel) {
+        this.linkedGroupingPanel = panel;
+    }
+
     public Spreadsheet getSpreadsheet() {
         return spreadsheet;
     }
@@ -206,8 +260,16 @@ public class SpreadsheetPresentation extends AbstractPresentation
     public void createPresentation(@NotNull IResultSetController controller, @NotNull Composite parent) {
         super.createPresentation(controller, parent);
 
+        Composite rootContainer = new Composite(parent, SWT.NONE);
+        if (parent.getLayout() instanceof org.eclipse.swt.layout.GridLayout) {
+            rootContainer.setLayoutData(new GridData(GridData.FILL_BOTH));
+        }
+        GridLayoutFactory.fillDefaults().numColumns(1).spacing(0, 0).applyTo(rootContainer);
+
+        createGroupByBar(rootContainer);
+
         this.spreadsheet = new Spreadsheet(
-            parent,
+            rootContainer,
             SWT.MULTI | SWT.VIRTUAL | SWT.H_SCROLL | SWT.V_SCROLL,
             controller.getSite(),
             this,
@@ -233,6 +295,78 @@ public class SpreadsheetPresentation extends AbstractPresentation
                 }
                 fireSelectionChanged(new SpreadsheetSelectionImpl());
             }));
+        this.spreadsheet.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+            if (e.button == 1 && !controller.isRecordMode() && !groupLevels.isEmpty()) {
+                GridPos pos = spreadsheet.getCell(new Point(e.x, e.y));
+                if (pos != null && pos.row >= 0 && pos.row < spreadsheet.getItemCount()) {
+                    IGridRow row = spreadsheet.getRow(pos.row);
+                    if (row != null && row.getElement() instanceof GroupNode groupNode) {
+                        groupNode.expanded = !groupNode.expanded;
+                        spreadsheet.refreshData(false, true, false);
+                    }
+                }
+            }
+        }));
+
+        this.spreadsheet.addPaintListener(e -> {
+            if (controller.isRecordMode() || groupLevels.isEmpty() || spreadsheet.getItemCount() == 0) {
+                return;
+            }
+            int topIndex = spreadsheet.getTopIndex();
+            int bottomIndex = spreadsheet.getBottomIndex();
+            int headerHeight = spreadsheet.getHeaderHeight();
+            int itemHeight = spreadsheet.getItemHeight() + 1;
+            int rowHeaderWidth = spreadsheet.getRowHeaderWidth();
+            Rectangle clientArea = spreadsheet.getClientArea();
+
+            Font oldFont = e.gc.getFont();
+            Color oldBg = e.gc.getBackground();
+            Color oldFg = e.gc.getForeground();
+            Rectangle oldClip = e.gc.getClipping();
+            try {
+                e.gc.setFont(spreadsheet.getFont(UIElementFontStyle.BOLD));
+                for (int i = topIndex; i <= bottomIndex && i < spreadsheet.getItemCount(); i++) {
+                    IGridRow gridRow = spreadsheet.getRow(i);
+                    if (gridRow != null && gridRow.getElement() instanceof GroupNode groupNode) {
+                        int y = headerHeight + (i - topIndex) * itemHeight;
+                        int width = clientArea.width - rowHeaderWidth;
+                        if (width <= 0) {
+                            continue;
+                        }
+                        boolean selected = spreadsheet.isRowSelected(i);
+                        Color bg;
+                        Color fg;
+                        if (selected && !isHighContrastTheme) {
+                            bg = ResultSetThemeSettings.instance.backgroundSelected;
+                            fg = ResultSetThemeSettings.instance.foregroundSelected;
+                        } else {
+                            Color baseBg = backgroundDefault != null ? backgroundDefault : controller.getDefaultBackground();
+                            // Level 0 darker (22%), sublevels progressively lighter (15%, 10%...)
+                            int shadePercent = Math.max(8, 22 - groupNode.level * 6);
+                            RGB darkerRgb = UIUtils.blend(
+                                baseBg.getRGB(),
+                                UIStyles.isDarkTheme() ? new RGB(255, 255, 255) : new RGB(0, 0, 0),
+                                shadePercent
+                            );
+                            bg = UIUtils.getSharedTextColors().getColor(darkerRgb);
+                            fg = UIStyles.getContrastColor(bg);
+                        }
+                        int indent = 8 + groupNode.level * 22;
+                        e.gc.setClipping(rowHeaderWidth, y, width, itemHeight - 1);
+                        e.gc.setBackground(bg);
+                        e.gc.fillRectangle(rowHeaderWidth, y, width, itemHeight - 1);
+                        e.gc.setForeground(fg);
+                        e.gc.drawString(groupNode.getDisplayText(), rowHeaderWidth + indent, y + 2, true);
+                    }
+                }
+            } finally {
+                e.gc.setClipping(oldClip);
+                e.gc.setFont(oldFont);
+                e.gc.setBackground(oldBg);
+                e.gc.setForeground(oldFg);
+            }
+        });
+
         this.spreadsheet.addMouseWheelListener(e -> {
 
         });
@@ -478,7 +612,10 @@ public class SpreadsheetPresentation extends AbstractPresentation
 
     @Override
     public Object saveState() {
-        return new ViewState(curAttribute, spreadsheet.getHorizontalScrollBarProxy().getSelection());
+        int hScroll = (spreadsheet != null && !spreadsheet.isDisposed())
+            ? spreadsheet.getHorizontalScrollBarProxy().getSelection()
+            : 0;
+        return new ViewState(curAttribute, hScroll);
     }
 
     @Override
@@ -600,6 +737,16 @@ public class SpreadsheetPresentation extends AbstractPresentation
 
         GridCell prevCell = null;
         for (GridCell cell : selectedCells) {
+            if (cell.row.getElement() instanceof GroupNode groupNode) {
+                if (selectedCells.stream().allMatch(c -> c.row.getElement() instanceof GroupNode)) {
+                    if (!tdt.isEmpty()) {
+                        tdt.append(rowDelimiter);
+                    }
+                    tdt.append(groupNode.getDisplayText());
+                    break;
+                }
+                continue;
+            }
             if (prevCell == null || cell.row != prevCell.row) {
                 // Next row
                 if (prevCell != null && prevCell.col != cell.col) {
@@ -995,6 +1142,10 @@ public class SpreadsheetPresentation extends AbstractPresentation
     private void refreshGrid(boolean refreshMetadata, boolean keepState) {
         isHighContrastTheme = UIStyles.isHighContrastTheme();
 
+        if (!groupLevels.isEmpty()) {
+            rebuildVisualGroups();
+        }
+
         // Cache preferences
         DBPPreferenceStore preferenceStore = getPreferenceStore();
         showOddRows = preferenceStore.getBoolean(ResultSetPreferences.RESULT_SET_SHOW_ODD_ROWS);
@@ -1071,6 +1222,10 @@ public class SpreadsheetPresentation extends AbstractPresentation
         if (this.columnOrder != SWT.NONE) {
             this.columnOrder = SWT.DEFAULT;
         }
+        groupLevels.clear();
+        rootGroupNodes.clear();
+        groupedRowNumbers.clear();
+        UIUtils.asyncExec(this::rebuildGroupByBarChips);
     }
 
     @Override
@@ -1139,16 +1294,79 @@ public class SpreadsheetPresentation extends AbstractPresentation
         } else {
             attr = getAttributeFromGrid(colObject, rowObject);
         }
-        final ResultSetRow row = rowObject == null ? getFocusRow() : getResultRowFromGrid(colObject, rowObject);
+
+        ResultSetRow row = rowObject == null ? getFocusRow() : getResultRowFromGrid(colObject, rowObject);
+        if (row == null && !controller.getModel().isEmpty()) {
+            row = controller.getModel().getRow(0);
+        }
         IResultSetController.ContextMenuLocation menuLocation = columnHeaderMenu ?
             IResultSetController.ContextMenuLocation.COLUMN_HEADER :
                 rowHeaderMenu ? IResultSetController.ContextMenuLocation.ROW_HEADER :
                     IResultSetController.ContextMenuLocation.DATA;
         controller.fillContextMenu(manager, attr, row, getRowNestedIndexes(rowObject), getRowValuePath(rowObject), menuLocation);
 
+        boolean isHeaderMenu = !recordMode && (columnHeaderMenu || (colObject != null && rowObject == null)) && attr != null;
+        if (isHeaderMenu) {
+            IGridColumn targetGridCol = spreadsheet.getColumnByElement(attr);
+            if (targetGridCol != null && spreadsheet.getCellSelectionSize() == 0 && spreadsheet.getItemCount() > 0) {
+                int dataRowIdx = 0;
+                for (int i = 0; i < spreadsheet.getItemCount(); i++) {
+                    IGridRow gr = spreadsheet.getRow(i);
+                    if (gr != null && gr.getElement() instanceof ResultSetRow) {
+                        dataRowIdx = i;
+                        break;
+                    }
+                }
+                spreadsheet.selectCell(new GridPos(targetGridCol.getIndex(), dataRowIdx));
+                fireSelectionChanged(new SpreadsheetSelectionImpl());
+            }
+
+            String colLabel = CommonUtils.isEmpty(attr.getLabel()) ? attr.getName() : attr.getLabel();
+            manager.insertBefore(IResultSetController.MENU_GROUP_ADDITIONS, new Separator());
+            if (isGroupedBy(attr)) {
+                manager.insertBefore(IResultSetController.MENU_GROUP_ADDITIONS, new Action(NLS.bind(ResultSetMessages.grouping_panel_menu_ungroup, colLabel)) {
+                    @Override
+                    public void run() {
+                        toggleGroupByAttribute(attr, false);
+                    }
+                });
+            } else {
+                manager.insertBefore(IResultSetController.MENU_GROUP_ADDITIONS, new Action(NLS.bind(ResultSetMessages.grouping_panel_menu_group_by, colLabel)) {
+                    @Override
+                    public void run() {
+                        toggleGroupByAttribute(attr, true);
+                    }
+                });
+            }
+        }
+
+        if (!recordMode && !groupLevels.isEmpty()) {
+            if (!isHeaderMenu) {
+                manager.insertBefore(IResultSetController.MENU_GROUP_ADDITIONS, new Separator());
+            }
+            manager.insertBefore(IResultSetController.MENU_GROUP_ADDITIONS, new Action(
+                ResultSetMessages.grouping_panel_expand_all_action,
+                DBeaverIcons.getImageDescriptor(UIIcon.TREE_EXPAND_ALL)
+            ) {
+                @Override
+                public void run() {
+                    setAllGroupsExpanded(true);
+                }
+            });
+            manager.insertBefore(IResultSetController.MENU_GROUP_ADDITIONS, new Action(
+                ResultSetMessages.grouping_panel_collapse_all_action,
+                DBeaverIcons.getImageDescriptor(UIIcon.TREE_COLLAPSE_ALL)
+            ) {
+                @Override
+                public void run() {
+                    setAllGroupsExpanded(false);
+                }
+            });
+        }
+
         if (colObject != null && rowObject == null) {
             final List<IGridColumn> selectedColumns = spreadsheet.getColumnSelection();
-            if (selectedColumns.size() == 1) {
+            if (selectedColumns.size() <= 1) {
                 IGridColumn attrCol = spreadsheet.getColumnByElement(attr);
                 if (attrCol != null) {
                     selectedColumns.clear();
@@ -1316,6 +1534,11 @@ public class SpreadsheetPresentation extends AbstractPresentation
         // The control that will be the editor must be a child of the Table
         IGridColumn focusColumn = spreadsheet.getFocusColumn();
         IGridRow focusRow = spreadsheet.getFocusRow();
+        if (focusRow != null && focusRow.getElement() instanceof GroupNode groupNode) {
+            groupNode.expanded = !groupNode.expanded;
+            spreadsheet.refreshData(false, true, false);
+            return null;
+        }
         DBDAttributeBinding attr = getAttributeFromGrid(focusColumn, focusRow);
         ResultSetRow row = getResultRowFromGrid(focusColumn, focusRow);
         if (attr == null || row == null) {
@@ -1649,6 +1872,423 @@ public class SpreadsheetPresentation extends AbstractPresentation
         return DBConstants.NULL_VALUE_LABEL;
     }
 
+    private void createGroupByBar(@NotNull Composite parent) {
+        groupByBar = new Composite(parent, SWT.NONE);
+        RowLayout layout = new RowLayout(SWT.HORIZONTAL);
+        layout.marginTop = 4;
+        layout.marginBottom = 4;
+        layout.marginLeft = 6;
+        layout.marginRight = 6;
+        layout.spacing = 6;
+        layout.center = true;
+        groupByBar.setLayout(layout);
+        GridData gd = new GridData(GridData.FILL_HORIZONTAL);
+        groupByBar.setLayoutData(gd);
+
+        DropTarget dropTarget = new DropTarget(groupByBar, DND.DROP_MOVE | DND.DROP_COPY | DND.DROP_DEFAULT);
+        dropTarget.setTransfer(LightGrid.GridColumnTransfer.INSTANCE);
+        dropTarget.addDropListener(new DropTargetAdapter() {
+            @Override
+            public void dragEnter(DropTargetEvent event) {
+                if (event.detail == DND.DROP_DEFAULT) {
+                    event.detail = DND.DROP_MOVE;
+                }
+            }
+
+            @Override
+            public void dragOver(DropTargetEvent event) {
+                if (event.detail == DND.DROP_DEFAULT) {
+                    event.detail = DND.DROP_MOVE;
+                }
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public void drop(DropTargetEvent event) {
+                if (event.data instanceof List<?> droppedList) {
+                    for (Object item : droppedList) {
+                        if (item instanceof DBDAttributeBinding binding) {
+                            toggleGroupByAttribute(binding, true);
+                        }
+                    }
+                }
+            }
+        });
+
+        rebuildGroupByBarChips();
+    }
+
+    private void rebuildGroupByBarChips() {
+        if (groupByBar == null || groupByBar.isDisposed()) {
+            return;
+        }
+        UIUtils.disposeChildControls(groupByBar);
+
+        if (groupLevels.isEmpty()) {
+            Label hint = new Label(groupByBar, SWT.NONE);
+            hint.setText(ResultSetMessages.grouping_panel_group_by_hint);
+            hint.setForeground(UIStyles.getDefaultTextForeground());
+        } else {
+            Label expandAllBtn = new Label(groupByBar, SWT.NONE);
+            expandAllBtn.setImage(DBeaverIcons.getImage(UIIcon.TREE_EXPAND_ALL));
+            expandAllBtn.setToolTipText(ResultSetMessages.grouping_panel_expand_all_action);
+            expandAllBtn.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
+            expandAllBtn.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+                setAllGroupsExpanded(true);
+                restoreGridFocus();
+            }));
+
+            Label collapseAllBtn = new Label(groupByBar, SWT.NONE);
+            collapseAllBtn.setImage(DBeaverIcons.getImage(UIIcon.TREE_COLLAPSE_ALL));
+            collapseAllBtn.setToolTipText(ResultSetMessages.grouping_panel_collapse_all_action);
+            collapseAllBtn.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
+            collapseAllBtn.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+                setAllGroupsExpanded(false);
+                restoreGridFocus();
+            }));
+
+            Label clearAllBtn = new Label(groupByBar, SWT.NONE);
+            clearAllBtn.setImage(DBeaverIcons.getImage(UIIcon.CLOSE));
+            clearAllBtn.setToolTipText(ResultSetMessages.grouping_panel_clear_all_tooltip);
+            clearAllBtn.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
+            clearAllBtn.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+                groupLevels.clear();
+                rootGroupNodes.clear();
+                groupedRowNumbers.clear();
+                rebuildGroupByBarChips();
+                if (spreadsheet != null && !spreadsheet.isDisposed()) {
+                    spreadsheet.refreshData(false, false, false);
+                }
+                if (linkedGroupingPanel != null) {
+                    linkedGroupingPanel.syncGroupingFromGrid(Collections.emptyList());
+                }
+                restoreGridFocus();
+            }));
+
+            Label sep = new Label(groupByBar, SWT.SEPARATOR | SWT.VERTICAL);
+            sep.setLayoutData(new RowData(2, 16));
+
+            for (int i = 0; i < groupLevels.size(); i++) {
+                if (i > 0) {
+                    Label arrow = new Label(groupByBar, SWT.NONE);
+                    arrow.setText("➔");
+                }
+                final int currentIndex = i;
+                final GroupLevelSpec levelSpec = groupLevels.get(i);
+                Composite chip = new Composite(groupByBar, SWT.BORDER);
+                RowLayout chipLayout = new RowLayout(SWT.HORIZONTAL);
+                chipLayout.marginTop = 2;
+                chipLayout.marginBottom = 2;
+                chipLayout.marginLeft = 4;
+                chipLayout.marginRight = 4;
+                chipLayout.spacing = 4;
+                chipLayout.center = true;
+                chip.setLayout(chipLayout);
+
+                if (currentIndex > 0) {
+                    Label moveLeft = new Label(chip, SWT.NONE);
+                    moveLeft.setText("‹");
+                    moveLeft.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
+                    moveLeft.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                        moveGroupLevel(currentIndex, currentIndex - 1);
+                        restoreGridFocus();
+                    }));
+                }
+
+                String colName = CommonUtils.isEmpty(levelSpec.attribute.getLabel())
+                    ? levelSpec.attribute.getName()
+                    : levelSpec.attribute.getLabel();
+
+                Label titleLabel = new Label(chip, SWT.NONE);
+                titleLabel.setText(colName + (levelSpec.ascending ? " ↑" : " ↓"));
+                titleLabel.setToolTipText(ResultSetMessages.grouping_panel_chip_sort_tooltip);
+                titleLabel.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
+                // Use mouseUp instead of mouseDown so as not to block Drag & Drop start on Windows
+                titleLabel.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                    if (e.button == 1) {
+                        levelSpec.ascending = !levelSpec.ascending;
+                        rebuildVisualGroups();
+                        rebuildGroupByBarChips();
+                        if (spreadsheet != null && !spreadsheet.isDisposed()) {
+                            spreadsheet.refreshData(false, false, false);
+                        }
+                        restoreGridFocus();
+                    }
+                }));
+
+                if (currentIndex < groupLevels.size() - 1) {
+                    Label moveRight = new Label(chip, SWT.NONE);
+                    moveRight.setText("›");
+                    moveRight.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
+                    moveRight.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                        moveGroupLevel(currentIndex, currentIndex + 1);
+                        restoreGridFocus();
+                    }));
+                }
+
+                Label closeLabel = new Label(chip, SWT.NONE);
+                closeLabel.setText(" ✕");
+                closeLabel.setToolTipText(ResultSetMessages.grouping_panel_chip_remove_tooltip);
+                closeLabel.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
+                closeLabel.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                    toggleGroupByAttribute(levelSpec.attribute, false);
+                    restoreGridFocus();
+                }));
+
+                // DragSource on chip and titleLabel
+                for (Control dragCtrl : new Control[]{chip, titleLabel}) {
+                    DragSource chipDrag = new DragSource(dragCtrl, DND.DROP_MOVE | DND.DROP_COPY);
+                    chipDrag.setTransfer(TextTransfer.getInstance());
+                    chipDrag.addDragListener(new DragSourceAdapter() {
+                        @Override
+                        public void dragStart(DragSourceEvent event) {
+                            event.doit = true;
+                        }
+
+                        @Override
+                        public void dragSetData(DragSourceEvent event) {
+                            event.data = "GROUP_CHIP:" + currentIndex;
+                        }
+                    });
+                }
+
+                // DropTarget on chip and all its child controls
+                for (Control dropCtrl : chip.getChildren()) {
+                    attachChipDropTarget(dropCtrl, currentIndex);
+                }
+                attachChipDropTarget(chip, currentIndex);
+            }
+        }
+        groupByBar.layout(true, true);
+        if (groupByBar.getParent() != null) {
+            groupByBar.getParent().layout(true, true);
+        }
+    }
+
+    private void restoreGridFocus() {
+        if (spreadsheet != null && !spreadsheet.isDisposed()) {
+            spreadsheet.setFocus();
+        }
+    }
+
+    private void attachChipDropTarget(@NotNull Control targetControl, int targetIndex) {
+        DropTarget chipDrop = new DropTarget(targetControl, DND.DROP_MOVE | DND.DROP_COPY | DND.DROP_DEFAULT);
+        chipDrop.setTransfer(TextTransfer.getInstance(), LightGrid.GridColumnTransfer.INSTANCE);
+        chipDrop.addDropListener(new DropTargetAdapter() {
+            private void acceptEvent(DropTargetEvent event) {
+                if (event.detail == DND.DROP_NONE || event.detail == DND.DROP_DEFAULT) {
+                    event.detail = DND.DROP_MOVE;
+                }
+                event.feedback = DND.FEEDBACK_SELECT;
+            }
+
+            @Override
+            public void dragEnter(DropTargetEvent event) {
+                acceptEvent(event);
+            }
+
+            @Override
+            public void dragOver(DropTargetEvent event) {
+                acceptEvent(event);
+            }
+
+            @Override
+            public void dragOperationChanged(DropTargetEvent event) {
+                acceptEvent(event);
+            }
+
+            @Override
+            public void dropAccept(DropTargetEvent event) {
+                acceptEvent(event);
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public void drop(DropTargetEvent event) {
+                if (event.data instanceof String str && str.startsWith("GROUP_CHIP:")) {
+                    int fromIdx = Integer.parseInt(str.substring("GROUP_CHIP:".length()));
+                    UIUtils.asyncExec(() -> moveGroupLevel(fromIdx, targetIndex));
+                } else if (event.data instanceof List<?> droppedList) {
+                    UIUtils.asyncExec(() -> {
+                        for (Object item : droppedList) {
+                            if (item instanceof DBDAttributeBinding binding) {
+                                toggleGroupByAttribute(binding, true);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    public boolean isGroupedBy(@NotNull DBDAttributeBinding attr) {
+        for (GroupLevelSpec spec : groupLevels) {
+            if (spec.attribute == attr || spec.attribute.getName().equalsIgnoreCase(attr.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void toggleGroupByAttribute(@NotNull DBDAttributeBinding attr, boolean add) {
+        if (add) {
+            if (!isGroupedBy(attr)) {
+                groupLevels.add(new GroupLevelSpec(attr));
+            }
+        } else {
+            groupLevels.removeIf(s -> s.attribute == attr || s.attribute.getName().equalsIgnoreCase(attr.getName()));
+        }
+        rebuildVisualGroups();
+        rebuildGroupByBarChips();
+        if (spreadsheet != null && !spreadsheet.isDisposed()) {
+            spreadsheet.refreshData(false, false, false);
+        }
+        if (linkedGroupingPanel != null) {
+            linkedGroupingPanel.syncGroupingFromGrid(getGroupingAttributes());
+        }
+    }
+
+    public void moveGroupLevel(int fromIndex, int toIndex) {
+        if (fromIndex < 0 || fromIndex >= groupLevels.size() || toIndex < 0 || toIndex >= groupLevels.size() || fromIndex == toIndex) {
+            return;
+        }
+        GroupLevelSpec moved = groupLevels.remove(fromIndex);
+        groupLevels.add(toIndex, moved);
+        rebuildVisualGroups();
+        rebuildGroupByBarChips();
+        if (spreadsheet != null && !spreadsheet.isDisposed()) {
+            spreadsheet.refreshData(false, false, false);
+        }
+        if (linkedGroupingPanel != null) {
+            linkedGroupingPanel.syncGroupingFromGrid(getGroupingAttributes());
+        }
+    }
+
+    public void setGroupingAttributes(@NotNull List<SQLGroupingAttribute> sqlGroupAttrs) {
+        groupLevels.clear();
+        if (!sqlGroupAttrs.isEmpty()) {
+            List<DBDAttributeBinding> visibleAttrs = controller.getModel().getVisibleAttributes();
+            for (SQLGroupingAttribute sqlAttr : sqlGroupAttrs) {
+                String attrName = sqlAttr.getDisplayName();
+                for (DBDAttributeBinding binding : visibleAttrs) {
+                    if (binding.getName().equalsIgnoreCase(attrName) ||
+                        (!CommonUtils.isEmpty(binding.getLabel()) && binding.getLabel().equalsIgnoreCase(attrName))) {
+                        groupLevels.add(new GroupLevelSpec(binding));
+                        break;
+                    }
+                }
+            }
+        }
+        rebuildVisualGroups();
+        rebuildGroupByBarChips();
+        if (spreadsheet != null && !spreadsheet.isDisposed()) {
+            spreadsheet.refreshData(false, false, false);
+        }
+    }
+
+    @NotNull
+    public List<DBDAttributeBinding> getGroupingAttributes() {
+        return groupLevels.stream().map(s -> s.attribute).toList();
+    }
+
+    public void setAllGroupsExpanded(boolean expanded) {
+        if (rootGroupNodes.isEmpty()) {
+            return;
+        }
+        setNodesExpandedRecursive(rootGroupNodes, expanded);
+        if (spreadsheet != null && !spreadsheet.isDisposed()) {
+            spreadsheet.refreshData(false, false, false);
+        }
+    }
+
+    private void setNodesExpandedRecursive(@NotNull List<GroupNode> nodes, boolean expanded) {
+        for (GroupNode node : nodes) {
+            node.expanded = expanded;
+            if (!node.subGroups.isEmpty()) {
+                setNodesExpandedRecursive(node.subGroups, expanded);
+            }
+        }
+    }
+
+    private void rebuildVisualGroups() {
+        rootGroupNodes.clear();
+        groupedRowNumbers.clear();
+        if (groupLevels.isEmpty()) {
+            return;
+        }
+        List<ResultSetRow> allRows = controller.getModel().getAllRows();
+        rootGroupNodes.addAll(buildGroupLevel(allRows, 0));
+        assignSequentialRowNumbers(rootGroupNodes, new int[]{1});
+    }
+
+    private void assignSequentialRowNumbers(@NotNull List<GroupNode> nodes, @NotNull int[] counter) {
+        for (GroupNode node : nodes) {
+            if (!node.subGroups.isEmpty()) {
+                assignSequentialRowNumbers(node.subGroups, counter);
+            } else {
+                for (ResultSetRow row : node.leafRows) {
+                    groupedRowNumbers.put(row, counter[0]++);
+                }
+            }
+        }
+    }
+
+    @NotNull
+    private List<GroupNode> buildGroupLevel(@NotNull List<ResultSetRow> rows, int levelIndex) {
+        GroupLevelSpec spec = groupLevels.get(levelIndex);
+        DBDAttributeBinding attr = spec.attribute;
+        String colName = CommonUtils.isEmpty(attr.getLabel()) ? attr.getName() : attr.getLabel();
+        String customNull = getCustomNullText();
+
+        Map<String, GroupNode> buckets = new LinkedHashMap<>();
+        for (ResultSetRow row : rows) {
+            Object rawVal = controller.getModel().getCellValue(new ResultSetCellLocation(attr, row));
+            String formattedVal = DBUtils.isNullValue(rawVal)
+                ? customNull
+                : attr.getValueRenderer().getValueDisplayString(attr.getAttribute(), rawVal, getValueRenderFormat(rawVal));
+            GroupNode node = buckets.computeIfAbsent(
+                formattedVal,
+                k -> new GroupNode(levelIndex, colName, formattedVal, DBUtils.isNullValue(rawVal) ? null : rawVal)
+            );
+            node.leafRows.add(row);
+        }
+
+        List<GroupNode> sortedNodes = new ArrayList<>(buckets.values());
+        sortedNodes.sort((a, b) -> {
+            int cmp = compareGroupValues(a.rawValue, b.rawValue, a.formattedValue, b.formattedValue);
+            return spec.ascending ? cmp : -cmp;
+        });
+
+        for (GroupNode node : sortedNodes) {
+            node.totalRowCount = node.leafRows.size();
+            if (levelIndex + 1 < groupLevels.size()) {
+                node.subGroups.addAll(buildGroupLevel(node.leafRows, levelIndex + 1));
+                node.leafRows.clear();
+            }
+        }
+        return sortedNodes;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static int compareGroupValues(@Nullable Object v1, @Nullable Object v2, @NotNull String s1, @NotNull String s2) {
+        if (v1 == v2) {
+            return 0;
+        }
+        if (v1 == null) {
+            return -1;
+        }
+        if (v2 == null) {
+            return 1;
+        }
+        if (v1 instanceof Comparable c1 && v1.getClass().isInstance(v2)) {
+            try {
+                return c1.compareTo(v2);
+            } catch (Exception ignored) {
+            }
+        }
+        return s1.compareToIgnoreCase(s2);
+    }
+
     @Override
     public <T> T getAdapter(@NotNull Class<T> adapter) {
         if (adapter == IPropertySheetPage.class) {
@@ -1695,9 +2335,10 @@ public class SpreadsheetPresentation extends AbstractPresentation
 
     @Nullable
     public ResultSetRow getFocusRow() {
-        return controller.isRecordMode() ?
-            (ResultSetRow) spreadsheet.getFocusColumnElement() :
-            (ResultSetRow) spreadsheet.getFocusRowElement();
+        Object element = controller.isRecordMode() ?
+            spreadsheet.getFocusColumnElement() :
+            spreadsheet.getFocusRowElement();
+        return element instanceof ResultSetRow rsr ? rsr : null;
     }
 
     ///////////////////////////////////////////////
@@ -1936,9 +2577,9 @@ public class SpreadsheetPresentation extends AbstractPresentation
     @Nullable
     private ResultSetRow getResultRowFromGrid(@Nullable IGridColumn colObject, @Nullable IGridRow rowObject) {
         if (controller.isRecordMode()) {
-            return colObject == null ? null : (ResultSetRow) colObject.getElement();
+            return colObject != null && colObject.getElement() instanceof ResultSetRow rsr ? rsr : null;
         } else {
-            return rowObject == null ? null : (ResultSetRow) rowObject.getElement();
+            return rowObject != null && rowObject.getElement() instanceof ResultSetRow rsr ? rsr : null;
         }
     }
 
@@ -2011,16 +2652,18 @@ public class SpreadsheetPresentation extends AbstractPresentation
                 List<Integer> rowSelection = new ArrayList<>(spreadsheet.getRowSelection());
                 Collections.sort(rowSelection);
                 for (Integer row : rowSelection) {
-                    if (row < elements.length) {
+                    if (row < elements.length && elements[row] instanceof DBDAttributeBinding ab) {
                         // Index may be out of bounds in case of complex attributes
-                        attrs.add((DBDAttributeBinding) elements[row]);
+                        attrs.add(ab);
                     }
                 }
                 return attrs;
             } else {
                 List<DBDAttributeBinding> attrs = new ArrayList<>();
                 for (IGridColumn row : spreadsheet.getColumnSelection()) {
-                    attrs.add((DBDAttributeBinding) row.getElement());
+                    if (row.getElement() instanceof DBDAttributeBinding ab) {
+                        attrs.add(ab);
+                    }
                 }
                 return attrs;
             }
@@ -2040,8 +2683,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
                 } else {
                     for (Integer row : spreadsheet.getRowSelection()) {
                         IGridRow gridRow = spreadsheet.getRow(row);
-                        ResultSetRow rsr = (ResultSetRow) gridRow.getElement();
-                        if (!rows.contains(rsr)) {
+                        if (gridRow != null && gridRow.getElement() instanceof ResultSetRow rsr && !rows.contains(rsr)) {
                             rows.add(rsr);
                         }
                     }
@@ -2132,6 +2774,11 @@ public class SpreadsheetPresentation extends AbstractPresentation
             } else {
                 // rows
                 if (!recordMode) {
+                    if (!groupLevels.isEmpty()) {
+                        List<Object> groupedElements = new ArrayList<>();
+                        flattenGroupNodes(rootGroupNodes, groupedElements);
+                        return groupedElements.toArray();
+                    }
                     List<ResultSetRow> rows = model.getAllRows();
                     return rows.toArray();
                 } else {
@@ -2140,6 +2787,19 @@ public class SpreadsheetPresentation extends AbstractPresentation
                         Arrays.sort(columns, (o1, o2) -> o1.getName().compareTo(o2.getName()) * (columnOrder == SWT.UP ? 1 : -1));
                     }
                     return columns;
+                }
+            }
+        }
+
+        private void flattenGroupNodes(@NotNull List<GroupNode> nodes, @NotNull List<Object> out) {
+            for (GroupNode node : nodes) {
+                out.add(node);
+                if (node.expanded) {
+                    if (!node.subGroups.isEmpty()) {
+                        flattenGroupNodes(node.subGroups, out);
+                    } else {
+                        out.addAll(node.leafRows);
+                    }
                 }
             }
         }
@@ -2471,7 +3131,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
         }
 
         @Override
-        public void validateDataPresence(@NotNull IGridColumn gridColumn, @NotNull IGridRow gridRow) {
+        public void validateDataPresence(@Nullable IGridColumn gridColumn, @Nullable IGridRow gridRow) {
             // Check for next segment read
             ResultSetRow row = getResultRowFromGrid(gridColumn, gridRow);
             if (row == null) {
@@ -2493,6 +3153,32 @@ public class SpreadsheetPresentation extends AbstractPresentation
         @NotNull
         @Override
         public CellInformation getCellInfo(@NotNull IGridColumn colElement, @NotNull IGridRow rowElement, boolean selected) {
+            if (rowElement.getElement() instanceof GroupNode groupNode) {
+                CellInformation info = new CellInformation();
+                info.value = groupNode;
+                info.text = "";
+                info.state = STATE_NONE;
+                info.align = ALIGN_LEFT;
+                Color baseBg = backgroundDefault != null ? backgroundDefault : controller.getDefaultBackground();
+                if (baseBg != null) {
+                    int shadePercent = Math.max(8, 22 - groupNode.level * 6);
+                    RGB darkerRgb = UIUtils.blend(
+                        baseBg.getRGB(),
+                        UIStyles.isDarkTheme() ? new RGB(255, 255, 255) : new RGB(0, 0, 0),
+                        shadePercent
+                    );
+                    info.background = UIUtils.getSharedTextColors().getColor(darkerRgb);
+                }
+                if (selected && !isHighContrastTheme) {
+                    info.background = ResultSetThemeSettings.instance.backgroundSelected;
+                    info.foreground = ResultSetThemeSettings.instance.foregroundSelected;
+                } else {
+                    info.foreground = UIStyles.getContrastColor(info.background);
+                }
+                info.font = spreadsheet.getFont(UIElementFontStyle.BOLD);
+                return info;
+            }
+
             DBDAttributeBinding attr = getAttributeFromGrid(colElement, rowElement);
             ResultSetRow row = getResultRowFromGrid(colElement, rowElement);
 
@@ -3566,6 +4252,15 @@ public class SpreadsheetPresentation extends AbstractPresentation
             }
 
             if (item instanceof IGridRow row && !controller.isRecordMode()) {
+                if (row.getElement() instanceof GroupNode) {
+                    return "";
+                }
+                if (!groupLevels.isEmpty() && row.getElement() instanceof ResultSetRow rsr) {
+                    Integer seqNum = groupedRowNumbers.get(rsr);
+                    if (seqNum != null) {
+                        return String.valueOf(seqNum);
+                    }
+                }
                 return row.toString();
             }
 

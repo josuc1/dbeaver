@@ -58,6 +58,10 @@ public class GroupingPanel extends ResultSetPanelBase {
     @Override
     public Control createContents(final IResultSetPresentation presentation, Composite parent) {
         this.presentation = presentation;
+        if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+            sp.setLinkedGroupingPanel(this);
+            parent.addDisposeListener(e -> sp.setLinkedGroupingPanel(null));
+        }
         this.panelSettings = ResultSetUtils.getViewerSettings(SETTINGS_SECTION_GROUPING);
 
         loadSettings();
@@ -89,6 +93,21 @@ public class GroupingPanel extends ResultSetPanelBase {
                 @Override
                 public void handleResultSetLoad() {
                     updateControls();
+                    if (groupingPlaceholder != null && !groupingPlaceholder.isDisposed()) {
+                        if (groupingViewer.getActivePresentation() instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp
+                            && sp.getSpreadsheet() != null && !sp.getSpreadsheet().isDisposed()) {
+                            Composite rootContainer = sp.getSpreadsheet().getParent();
+                            if (rootContainer != null && !rootContainer.isDisposed()) {
+                                if (rootContainer.getParent() != null && rootContainer.getParent().getLayout() instanceof org.eclipse.swt.layout.GridLayout) {
+                                    rootContainer.setLayoutData(new org.eclipse.swt.layout.GridData(org.eclipse.swt.layout.GridData.FILL_BOTH));
+                                }
+                                rootContainer.layout(true, true);
+                            }
+                            // Fit columns to fill the available panel width
+                            sp.getSpreadsheet().packColumns(true);
+                        }
+                        groupingPlaceholder.layout(true, true);
+                    }
                 }
 
                 @Override
@@ -122,8 +141,23 @@ public class GroupingPanel extends ResultSetPanelBase {
 
     @Override
     public void activatePanel() {
-        getGroupingResultsContainer();
-        refresh(false);
+        GroupingResultsContainer container = getGroupingResultsContainer();
+        if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+            java.util.List<org.jkiss.dbeaver.model.data.DBDAttributeBinding> currentGroups = sp.getGroupingAttributes();
+            if (!currentGroups.isEmpty() && container.getGroupAttributes().isEmpty()) {
+                UIUtils.asyncExec(() -> {
+                    if (groupingPlaceholder != null && !groupingPlaceholder.isDisposed()) {
+                        syncGroupingFromGrid(currentGroups);
+                    }
+                });
+            } else if (!container.getGroupAttributes().isEmpty()) {
+                try {
+                    container.rebuildGrouping();
+                } catch (DBException e) {
+                    DBWorkbench.getPlatformUI().showError(ResultSetMessages.grouping_panel_error_title, ResultSetMessages.error_refresh_grouping_message, e);
+                }
+            }
+        }
         groupingPlaceholder.layout(true, true);
     }
 
@@ -171,6 +205,29 @@ public class GroupingPanel extends ResultSetPanelBase {
         contributionManager.add(new EditColumnsAction(getGroupingResultsContainer()));
         contributionManager.add(new DeleteColumnAction(getGroupingResultsContainer()));
         contributionManager.add(new ToolbarSeparatorContribution(true));
+        contributionManager.add(new org.eclipse.jface.action.Action(
+            ResultSetMessages.grouping_panel_expand_all_action,
+            org.jkiss.dbeaver.ui.DBeaverIcons.getImageDescriptor(org.jkiss.dbeaver.ui.UIIcon.TREE_EXPAND_ALL)
+        ) {
+            @Override
+            public void run() {
+                if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+                    sp.setAllGroupsExpanded(true);
+                }
+            }
+        });
+        contributionManager.add(new org.eclipse.jface.action.Action(
+            ResultSetMessages.grouping_panel_collapse_all_action,
+            org.jkiss.dbeaver.ui.DBeaverIcons.getImageDescriptor(org.jkiss.dbeaver.ui.UIIcon.TREE_COLLAPSE_ALL)
+        ) {
+            @Override
+            public void run() {
+                if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+                    sp.setAllGroupsExpanded(false);
+                }
+            }
+        });
+        contributionManager.add(new ToolbarSeparatorContribution(true));
         contributionManager.add(new ClearGroupingAction(getGroupingResultsContainer()));
         contributionManager.add(new ToolbarSeparatorContribution(true));
         addExtensionActions(contributionManager);
@@ -182,5 +239,12 @@ public class GroupingPanel extends ResultSetPanelBase {
             .stream()
             .map(d -> d.createAction(getGroupingResultsContainer()))
             .forEach(contributionManager::add);
+    }
+
+    public void syncGroupingFromGrid(@NotNull java.util.List<org.jkiss.dbeaver.model.data.DBDAttributeBinding> attributes) {
+        getGroupingResultsContainer().syncFromGrid(attributes);
+        if (groupingPlaceholder != null && !groupingPlaceholder.isDisposed()) {
+            groupingPlaceholder.layout(true, true);
+        }
     }
 }

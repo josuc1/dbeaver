@@ -24,6 +24,7 @@ import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.DBPDataSource;
 import org.jkiss.dbeaver.model.DBUtils;
 import org.jkiss.dbeaver.model.app.DBPProject;
+import org.jkiss.dbeaver.model.data.DBDAttributeBinding;
 import org.jkiss.dbeaver.model.data.DBDDataFilter;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
 import org.jkiss.dbeaver.model.exec.DBCStatistics;
@@ -39,9 +40,11 @@ import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.column.impl.SQLGro
 import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.column.impl.TransformerGroupingFunctionColumn;
 import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.registry.GroupingActionDescriptor;
 import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.registry.GroupingRegistry;
+import org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation;
 import org.jkiss.dbeaver.ui.controls.resultset.view.EmptyPresentation;
 import org.jkiss.utils.CommonUtils;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -57,6 +60,7 @@ public class GroupingResultsContainer implements IResultSetContainer {
     private final ResultSetViewer groupingViewer;
     private final GroupingColumnsContainer columnsContainer;
     private final AtomicReference<DBDDataFilter> currentFilter = new AtomicReference<>();
+    private boolean syncingFromGrid = false;
 
     public GroupingResultsContainer(Composite parent, @NotNull IResultSetPresentation presentation) {
         this.presentation = presentation;
@@ -160,6 +164,9 @@ public class GroupingResultsContainer implements IResultSetContainer {
             .stream()
             .map(this::toAttributeGroupColumn)
             .forEach(columnsContainer::addAttribute);
+        if (!syncingFromGrid && presentation instanceof SpreadsheetPresentation sp) {
+            sp.setGroupingAttributes(getGroupAttributes());
+        }
     }
 
     @NotNull
@@ -168,11 +175,13 @@ public class GroupingResultsContainer implements IResultSetContainer {
             @Override
             public boolean afterDeleteAction() {
                 resetDataFilters();
+                if (presentation instanceof SpreadsheetPresentation sp) {
+                    sp.setGroupingAttributes(getGroupAttributes());
+                }
                 return true;
             }
         };
     }
-
 
     public void addGroupingFunctions(@NotNull List<String> functions) {
         DBPDataSource dataSource = getDataContainer().getDataSource();
@@ -206,6 +215,9 @@ public class GroupingResultsContainer implements IResultSetContainer {
         if (!(groupingViewer.getActivePresentation() instanceof EmptyPresentation)) {
             groupingViewer.showEmptyPresentation();
         }
+        if (!syncingFromGrid && presentation instanceof SpreadsheetPresentation sp) {
+            sp.setGroupingAttributes(Collections.emptyList());
+        }
     }
 
     public void rebuildGrouping() throws DBException {
@@ -222,6 +234,9 @@ public class GroupingResultsContainer implements IResultSetContainer {
         manageSpecialColumns(dataSource);
         if (columnsContainer.isEmpty()) {
             groupingViewer.showEmptyPresentation();
+            if (!syncingFromGrid && presentation instanceof SpreadsheetPresentation sp) {
+                sp.setGroupingAttributes(Collections.emptyList());
+            }
             return;
         }
         SQLDialect dialect = SQLUtils.getDialectFromDataSource(dataSource);
@@ -268,6 +283,9 @@ public class GroupingResultsContainer implements IResultSetContainer {
             "default", isDefaultGrouping,
             "dups", isShowDuplicatesOnly
         ));
+        if (!syncingFromGrid && presentation instanceof SpreadsheetPresentation sp) {
+            sp.setGroupingAttributes(groupAttributes);
+        }
         groupingViewer.setDataFilter(dataFilter, true);
     }
 
@@ -317,10 +335,47 @@ public class GroupingResultsContainer implements IResultSetContainer {
     }
 
     void setGrouping(List<SQLGroupingAttribute> attributes, List<String> functions) {
-        columnsContainer.clear();
-        addGroupingAttributes(attributes);
-        addGroupingFunctions(functions);
-        resetDataFilters();
+        syncingFromGrid = true;
+        try {
+            columnsContainer.clear();
+            addGroupingAttributes(attributes);
+            if (functions.isEmpty()) {
+                addDefaultFunction();
+            } else {
+                addGroupingFunctions(functions);
+            }
+            resetDataFilters();
+        } finally {
+            syncingFromGrid = false;
+        }
+    }
+
+    public void syncFromGrid(@NotNull List<DBDAttributeBinding> attributes) {
+        syncingFromGrid = true;
+        try {
+            if (attributes.isEmpty()) {
+                clearGrouping();
+            } else {
+                columnsContainer.clear();
+                List<SQLGroupingAttribute> sqlAttrs = attributes.stream()
+                    .map(SQLGroupingAttribute::makeBound)
+                    .toList();
+                addGroupingAttributes(sqlAttrs);
+                addDefaultFunction();
+                resetDataFilters();
+
+                try {
+                    rebuildGrouping();
+                    if (groupingViewer.getActivePresentation() instanceof EmptyPresentation) {
+                        // Force data pump execution when the panel was just initialized with EmptyPresentation
+                        groupingViewer.refreshData(null);
+                    }
+                } catch (DBException ignored) {
+                }
+            }
+        } finally {
+            syncingFromGrid = false;
+        }
     }
 
 

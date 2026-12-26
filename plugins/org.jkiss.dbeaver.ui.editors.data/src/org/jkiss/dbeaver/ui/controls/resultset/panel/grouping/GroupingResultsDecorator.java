@@ -189,6 +189,9 @@ public class GroupingResultsDecorator extends ResultSetDecoratorBase {
                         return;
                     }
                     container.getColumnsContainer().moveColumns(overColumnIndex, movedBindingsIndexes);
+                    if (container.getOwnerPresentation() instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+                        sp.setGroupingAttributes(container.getGroupAttributes());
+                    }
                 }
 
                 if (!newBindings.isEmpty()) {

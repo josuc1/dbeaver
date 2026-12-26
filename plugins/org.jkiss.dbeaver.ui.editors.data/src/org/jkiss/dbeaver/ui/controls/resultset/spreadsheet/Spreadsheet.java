@@ -432,13 +432,18 @@ public class Spreadsheet extends LightGrid implements Listener {
         MenuManager menuMgr = new MenuManager(null, AbstractPresentation.RESULT_SET_PRESENTATION_CONTEXT_MENU);
         Menu menu = menuMgr.createContextMenu(this);
         menuMgr.addMenuListener(manager -> {
-            // Let controller to provide it's own menu items
+            Point cursorScreen = getDisplay().getCursorLocation();
+            int cursorColIdx = getColumnIndex(cursorScreen.x, cursorScreen.y);
             GridPos focusPos = getFocusPos();
+            GridColumn targetCol = (cursorColIdx >= 0 && cursorColIdx < getColumnCount())
+                ? getColumn(cursorColIdx)
+                : (focusPos != null ? getColumnByPosition(focusPos) : null);
+
             if (isColumnContextMenuShouldBeShown()) {
                 boolean isRecordMode = presentation.getController().isRecordMode();
                 presentation.fillContextMenu(
                     manager,
-                    isRecordMode ? null : getColumnByPosition(focusPos),
+                    isRecordMode ? null : targetCol,
                     isRecordMode ? getRowByPosition(focusPos) : null,
                     isHoveringOnHeader(),
                     isHoveringOnRowHeader()
@@ -446,7 +451,7 @@ public class Spreadsheet extends LightGrid implements Listener {
             } else {
                 presentation.fillContextMenu(
                     manager,
-                    isHoveringOnRowHeader() ? null : getColumnByPosition(focusPos),
+                    isHoveringOnRowHeader() ? null : targetCol,
                     isHoveringOnHeader() ? null : getRowByPosition(focusPos),
                     isHoveringOnHeader(),
                     isHoveringOnRowHeader()
@@ -467,16 +472,16 @@ public class Spreadsheet extends LightGrid implements Listener {
      * Returns grid column by grid position
      */
     @Nullable
-    private GridColumn getColumnByPosition(GridPos focusPos) {
-        return focusPos.col >= 0 && focusPos.col < getColumnCount() ? getColumn(focusPos.col) : null;
+    private GridColumn getColumnByPosition(@Nullable GridPos focusPos) {
+        return focusPos != null && focusPos.col >= 0 && focusPos.col < getColumnCount() ? getColumn(focusPos.col) : null;
     }
 
     /**
      * Returns grid row by grid position
      */
     @Nullable
-    private IGridRow getRowByPosition(GridPos focusPos) {
-        return focusPos.row >= 0 && focusPos.row < gridRows.length ? gridRows[focusPos.row] : null;
+    private IGridRow getRowByPosition(@Nullable GridPos focusPos) {
+        return focusPos != null && focusPos.row >= 0 && focusPos.row < gridRows.length ? gridRows[focusPos.row] : null;
     }
 
     public void cancelInlineEditor() {

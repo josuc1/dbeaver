@@ -524,6 +524,14 @@ public class ResultSetMessages extends NLS {
     public static String grouping_panel_function_panel_custom_label;
     public static String grouping_panel_column_panel_title;
     public static String grouping_panel_column_panel_custom_label;
+    public static String grouping_panel_expand_all_action;
+    public static String grouping_panel_collapse_all_action;
+    public static String grouping_panel_group_by_hint;
+    public static String grouping_panel_chip_sort_tooltip;
+    public static String grouping_panel_chip_remove_tooltip;
+    public static String grouping_panel_clear_all_tooltip;
+    public static String grouping_panel_menu_group_by;
+    public static String grouping_panel_menu_ungroup;
     public static String refs_no_refs_text;
     public static String refs_open_target;
     public static String refs_open_target_tip;
