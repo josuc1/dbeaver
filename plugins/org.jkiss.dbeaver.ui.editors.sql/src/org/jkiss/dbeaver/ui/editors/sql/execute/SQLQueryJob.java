@@ -16,6 +16,7 @@
  */
 package org.jkiss.dbeaver.ui.editors.sql.execute;
 
+import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.delete.Delete;
 import net.sf.jsqlparser.statement.insert.Insert;
@@ -524,6 +525,45 @@ public class SQLQueryJob extends DataSourceJob {
         }
         monitor.done();
 
+        // Pre-count affected rows for UPDATE/DELETE in Auto-Commit mode (after bind parameters are filled)
+        // Skip if native connection type confirmation is already enabled to avoid duplicate prompts
+        boolean isNativeConfirmEnabled = getDataSourceContainer().getConnectionConfiguration().getConnectionType().isConfirmExecute();
+        boolean isAutoCommitMode = true;
+        try {
+            DBCTransactionManager preCountTxnManager = DBUtils.getTransactionManager(executionContext);
+            isAutoCommitMode = preCountTxnManager == null || preCountTxnManager.isAutoCommit();
+        } catch (DBCException e) {
+            log.debug("Could not determine auto-commit state: " + e.getMessage());
+        }
+        if (isAutoCommitMode && !isNativeConfirmEnabled) {
+            Statement parsedStmt = originalQuery.getStatement();
+            if (parsedStmt instanceof Update || parsedStmt instanceof Delete) {
+                monitor.beginTask(SQLEditorMessages.sql_query_pre_count_task_title, 1);
+                monitor.subTask(SQLEditorMessages.sql_query_pre_count_task_title);
+                long affectedRows = countAffectedRows(session, originalQuery);
+                monitor.done();
+
+                String message = affectedRows >= 0
+                    ? NLS.bind(SQLEditorMessages.sql_query_pre_count_confirm_message, affectedRows)
+                    : SQLEditorMessages.sql_query_pre_count_confirm_unknown_message;
+
+                boolean confirmed = new UITask<Boolean>() {
+                    @Override
+                    protected Boolean runTask() {
+                        return MessageDialog.openConfirm(
+                            UIUtils.getActiveWorkbenchShell(),
+                            SQLEditorMessages.sql_query_pre_count_confirm_title,
+                            message
+                        );
+                    }
+                }.execute();
+
+                if (!confirmed) {
+                    return false;
+                }
+            }
+        }
+
         long startTime = System.currentTimeMillis();
         boolean startQueryAlerted = false;
         boolean executionCanceled = false;
@@ -664,6 +704,68 @@ public class SQLQueryJob extends DataSourceJob {
         }
         // Success
         return true;
+    }
+
+    private long countAffectedRows(@NotNull DBCSession session, @NotNull SQLQuery query) {
+        try {
+            Statement stmt = query.getStatement();
+            if (stmt == null) {
+                stmt = CCJSqlParserUtil.parse(query.getText());
+            }
+            StringBuilder countSql = new StringBuilder("SELECT COUNT(*) FROM ");
+
+            if (stmt instanceof Delete del) {
+                countSql.append(del.getTable());
+                if (del.getJoins() != null) {
+                    for (var join : del.getJoins()) {
+                        countSql.append(" ").append(join);
+                    }
+                }
+                if (del.getWhere() != null) {
+                    countSql.append(" WHERE ").append(del.getWhere());
+                }
+            } else if (stmt instanceof Update upd) {
+                countSql.append(upd.getTable());
+                if (upd.getFromItem() != null) {
+                    countSql.append(" ").append(upd.getFromItem());
+                }
+                if (upd.getJoins() != null) {
+                    for (var join : upd.getJoins()) {
+                        countSql.append(" ").append(join);
+                    }
+                }
+                if (upd.getWhere() != null) {
+                    countSql.append(" WHERE ").append(upd.getWhere());
+                }
+            } else {
+                return -1;
+            }
+
+            // Reuse active session so current schema/catalog and bound parameters apply
+            try (DBCStatement dbStat = session.prepareStatement(
+                DBCStatementType.QUERY,
+                countSql.toString(),
+                false,
+                false,
+                false
+            )) {
+                if (dbStat.executeStatement()) {
+                    try (DBCResultSet dbResult = dbStat.openResultSet()) {
+                        if (dbResult != null && dbResult.nextRow()) {
+                            Object val = dbResult.getAttributeValue(0);
+                            if (val instanceof Number num) {
+                                return num.longValue();
+                            } else if (val != null) {
+                                return Long.parseLong(val.toString().trim());
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            log.debug("Could not pre-count affected rows for query: " + e.getMessage());
+        }
+        return -1;
     }
 
     private boolean shouldRecoverQuery(SQLQuery query) {

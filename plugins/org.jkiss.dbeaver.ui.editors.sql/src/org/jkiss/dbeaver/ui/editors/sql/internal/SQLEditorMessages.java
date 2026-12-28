@@ -80,6 +80,10 @@ public class SQLEditorMessages extends NLS {
     public static String controls_querylog_load_history_title;
     public static String sql_script_execution_error_title;
     public static String sql_query_execution_error_title;
+    public static String sql_query_pre_count_task_title;
+    public static String sql_query_pre_count_confirm_title;
+    public static String sql_query_pre_count_confirm_message;
+    public static String sql_query_pre_count_confirm_unknown_message;
     public static String sql_transformation_notification_title;
     public static String sql_transformation_notification_message;
     public static String dialog_view_sql_button_execute;
