@@ -37,6 +37,7 @@ import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.action.ClearGroupi
 import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.action.DeleteColumnAction;
 import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.action.EditColumnsAction;
 import org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.Spreadsheet;
+import org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation;
 import org.jkiss.utils.ArrayUtils;
 
 import java.util.ArrayList;
@@ -189,7 +190,7 @@ public class GroupingResultsDecorator extends ResultSetDecoratorBase {
                         return;
                     }
                     container.getColumnsContainer().moveColumns(overColumnIndex, movedBindingsIndexes);
-                    if (container.getOwnerPresentation() instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+                    if (container.getOwnerPresentation() instanceof SpreadsheetPresentation sp) {
                         sp.setGroupingAttributes(container.getGroupAttributes());
                     }
                 }

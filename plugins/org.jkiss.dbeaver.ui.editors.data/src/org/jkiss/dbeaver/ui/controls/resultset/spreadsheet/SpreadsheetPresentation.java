@@ -39,10 +39,12 @@ import org.eclipse.swt.dnd.DropTargetEvent;
 import org.eclipse.swt.events.ControlAdapter;
 import org.eclipse.swt.events.ControlEvent;
 import org.eclipse.swt.events.KeyListener;
+import org.eclipse.swt.events.MouseListener;
 import org.eclipse.swt.events.SelectionListener;
 import org.eclipse.swt.graphics.*;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.layout.RowData;
 import org.eclipse.swt.layout.RowLayout;
 import org.eclipse.swt.widgets.Composite;
@@ -87,6 +89,7 @@ import org.jkiss.dbeaver.ui.controls.resultset.*;
 import org.jkiss.dbeaver.ui.controls.resultset.IResultSetController.RowPlacement;
 import org.jkiss.dbeaver.ui.controls.resultset.handler.ResultSetPropertyTester;
 import org.jkiss.dbeaver.ui.controls.resultset.internal.ResultSetMessages;
+import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.GroupingPanel;
 import org.jkiss.dbeaver.ui.controls.resultset.panel.valueviewer.ValueViewerPanel;
 import org.jkiss.dbeaver.ui.data.IMultiController;
 import org.jkiss.dbeaver.ui.data.IValueController;
@@ -206,12 +209,12 @@ public class SpreadsheetPresentation extends AbstractPresentation
     }
 
     private Composite groupByBar;
-    private org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.GroupingPanel linkedGroupingPanel;
+    private GroupingPanel linkedGroupingPanel;
     private final List<GroupLevelSpec> groupLevels = new ArrayList<>();
     private final List<GroupNode> rootGroupNodes = new ArrayList<>();
     private final Map<ResultSetRow, Integer> groupedRowNumbers = new IdentityHashMap<>();
 
-    public void setLinkedGroupingPanel(@Nullable org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.GroupingPanel panel) {
+    public void setLinkedGroupingPanel(@Nullable GroupingPanel panel) {
         this.linkedGroupingPanel = panel;
     }
 
@@ -261,7 +264,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
         super.createPresentation(controller, parent);
 
         Composite rootContainer = new Composite(parent, SWT.NONE);
-        if (parent.getLayout() instanceof org.eclipse.swt.layout.GridLayout) {
+        if (parent.getLayout() instanceof GridLayout) {
             rootContainer.setLayoutData(new GridData(GridData.FILL_BOTH));
         }
         GridLayoutFactory.fillDefaults().numColumns(1).spacing(0, 0).applyTo(rootContainer);
@@ -295,7 +298,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
                 }
                 fireSelectionChanged(new SpreadsheetSelectionImpl());
             }));
-        this.spreadsheet.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+        this.spreadsheet.addMouseListener(MouseListener.mouseDownAdapter(e -> {
             if (e.button == 1 && !controller.isRecordMode() && !groupLevels.isEmpty()) {
                 GridPos pos = spreadsheet.getCell(new Point(e.x, e.y));
                 if (pos != null && pos.row >= 0 && pos.row < spreadsheet.getItemCount()) {
@@ -1933,7 +1936,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
             expandAllBtn.setImage(DBeaverIcons.getImage(UIIcon.TREE_EXPAND_ALL));
             expandAllBtn.setToolTipText(ResultSetMessages.grouping_panel_expand_all_action);
             expandAllBtn.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
-            expandAllBtn.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+            expandAllBtn.addMouseListener(MouseListener.mouseDownAdapter(e -> {
                 setAllGroupsExpanded(true);
                 restoreGridFocus();
             }));
@@ -1942,7 +1945,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
             collapseAllBtn.setImage(DBeaverIcons.getImage(UIIcon.TREE_COLLAPSE_ALL));
             collapseAllBtn.setToolTipText(ResultSetMessages.grouping_panel_collapse_all_action);
             collapseAllBtn.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
-            collapseAllBtn.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+            collapseAllBtn.addMouseListener(MouseListener.mouseDownAdapter(e -> {
                 setAllGroupsExpanded(false);
                 restoreGridFocus();
             }));
@@ -1951,7 +1954,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
             clearAllBtn.setImage(DBeaverIcons.getImage(UIIcon.CLOSE));
             clearAllBtn.setToolTipText(ResultSetMessages.grouping_panel_clear_all_tooltip);
             clearAllBtn.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
-            clearAllBtn.addMouseListener(org.eclipse.swt.events.MouseListener.mouseDownAdapter(e -> {
+            clearAllBtn.addMouseListener(MouseListener.mouseDownAdapter(e -> {
                 groupLevels.clear();
                 rootGroupNodes.clear();
                 groupedRowNumbers.clear();
@@ -1989,7 +1992,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
                     Label moveLeft = new Label(chip, SWT.NONE);
                     moveLeft.setText("‹");
                     moveLeft.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
-                    moveLeft.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                    moveLeft.addMouseListener(MouseListener.mouseUpAdapter(e -> {
                         moveGroupLevel(currentIndex, currentIndex - 1);
                         restoreGridFocus();
                     }));
@@ -2004,7 +2007,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
                 titleLabel.setToolTipText(ResultSetMessages.grouping_panel_chip_sort_tooltip);
                 titleLabel.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
                 // Use mouseUp instead of mouseDown so as not to block Drag & Drop start on Windows
-                titleLabel.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                titleLabel.addMouseListener(MouseListener.mouseUpAdapter(e -> {
                     if (e.button == 1) {
                         levelSpec.ascending = !levelSpec.ascending;
                         rebuildVisualGroups();
@@ -2020,7 +2023,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
                     Label moveRight = new Label(chip, SWT.NONE);
                     moveRight.setText("›");
                     moveRight.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
-                    moveRight.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                    moveRight.addMouseListener(MouseListener.mouseUpAdapter(e -> {
                         moveGroupLevel(currentIndex, currentIndex + 1);
                         restoreGridFocus();
                     }));
@@ -2030,7 +2033,7 @@ public class SpreadsheetPresentation extends AbstractPresentation
                 closeLabel.setText(" ✕");
                 closeLabel.setToolTipText(ResultSetMessages.grouping_panel_chip_remove_tooltip);
                 closeLabel.setCursor(groupByBar.getDisplay().getSystemCursor(SWT.CURSOR_HAND));
-                closeLabel.addMouseListener(org.eclipse.swt.events.MouseListener.mouseUpAdapter(e -> {
+                closeLabel.addMouseListener(MouseListener.mouseUpAdapter(e -> {
                     toggleGroupByAttribute(levelSpec.attribute, false);
                     restoreGridFocus();
                 }));

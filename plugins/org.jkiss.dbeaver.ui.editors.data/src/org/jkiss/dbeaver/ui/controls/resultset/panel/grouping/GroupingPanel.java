@@ -16,17 +16,23 @@
  */
 package org.jkiss.dbeaver.ui.controls.resultset.panel.grouping;
 
+import org.eclipse.jface.action.Action;
 import org.eclipse.jface.action.ActionContributionItem;
 import org.eclipse.jface.action.IContributionManager;
 import org.eclipse.jface.dialogs.IDialogSettings;
 import org.eclipse.jface.viewers.SelectionChangedEvent;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.layout.FillLayout;
+import org.eclipse.swt.layout.GridData;
+import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.jkiss.code.NotNull;
+import org.jkiss.dbeaver.model.data.DBDAttributeBinding;
 import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.runtime.DBWorkbench;
+import org.jkiss.dbeaver.ui.DBeaverIcons;
+import org.jkiss.dbeaver.ui.UIIcon;
 import org.jkiss.dbeaver.ui.UIUtils;
 import org.jkiss.dbeaver.ui.controls.ToolbarSeparatorContribution;
 import org.jkiss.dbeaver.ui.controls.resultset.*;
@@ -34,6 +40,9 @@ import org.jkiss.dbeaver.ui.controls.resultset.internal.ResultSetMessages;
 import org.jkiss.dbeaver.ui.controls.resultset.panel.ResultSetPanelBase;
 import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.action.*;
 import org.jkiss.dbeaver.ui.controls.resultset.panel.grouping.registry.GroupingRegistry;
+import org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation;
+
+import java.util.List;
 
 /**
  * RSV grouping panel
@@ -58,7 +67,7 @@ public class GroupingPanel extends ResultSetPanelBase {
     @Override
     public Control createContents(final IResultSetPresentation presentation, Composite parent) {
         this.presentation = presentation;
-        if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+        if (presentation instanceof SpreadsheetPresentation sp) {
             sp.setLinkedGroupingPanel(this);
             parent.addDisposeListener(e -> sp.setLinkedGroupingPanel(null));
         }
@@ -94,12 +103,12 @@ public class GroupingPanel extends ResultSetPanelBase {
                 public void handleResultSetLoad() {
                     updateControls();
                     if (groupingPlaceholder != null && !groupingPlaceholder.isDisposed()) {
-                        if (groupingViewer.getActivePresentation() instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp
+                        if (groupingViewer.getActivePresentation() instanceof SpreadsheetPresentation sp
                             && sp.getSpreadsheet() != null && !sp.getSpreadsheet().isDisposed()) {
                             Composite rootContainer = sp.getSpreadsheet().getParent();
                             if (rootContainer != null && !rootContainer.isDisposed()) {
-                                if (rootContainer.getParent() != null && rootContainer.getParent().getLayout() instanceof org.eclipse.swt.layout.GridLayout) {
-                                    rootContainer.setLayoutData(new org.eclipse.swt.layout.GridData(org.eclipse.swt.layout.GridData.FILL_BOTH));
+                                if (rootContainer.getParent() != null && rootContainer.getParent().getLayout() instanceof GridLayout) {
+                                    rootContainer.setLayoutData(new GridData(GridData.FILL_BOTH));
                                 }
                                 rootContainer.layout(true, true);
                             }
@@ -142,8 +151,8 @@ public class GroupingPanel extends ResultSetPanelBase {
     @Override
     public void activatePanel() {
         GroupingResultsContainer container = getGroupingResultsContainer();
-        if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
-            java.util.List<org.jkiss.dbeaver.model.data.DBDAttributeBinding> currentGroups = sp.getGroupingAttributes();
+        if (presentation instanceof SpreadsheetPresentation sp) {
+            List<DBDAttributeBinding> currentGroups = sp.getGroupingAttributes();
             if (!currentGroups.isEmpty() && container.getGroupAttributes().isEmpty()) {
                 UIUtils.asyncExec(() -> {
                     if (groupingPlaceholder != null && !groupingPlaceholder.isDisposed()) {
@@ -205,24 +214,24 @@ public class GroupingPanel extends ResultSetPanelBase {
         contributionManager.add(new EditColumnsAction(getGroupingResultsContainer()));
         contributionManager.add(new DeleteColumnAction(getGroupingResultsContainer()));
         contributionManager.add(new ToolbarSeparatorContribution(true));
-        contributionManager.add(new org.eclipse.jface.action.Action(
+        contributionManager.add(new Action(
             ResultSetMessages.grouping_panel_expand_all_action,
-            org.jkiss.dbeaver.ui.DBeaverIcons.getImageDescriptor(org.jkiss.dbeaver.ui.UIIcon.TREE_EXPAND_ALL)
+            DBeaverIcons.getImageDescriptor(UIIcon.TREE_EXPAND_ALL)
         ) {
             @Override
             public void run() {
-                if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+                if (presentation instanceof SpreadsheetPresentation sp) {
                     sp.setAllGroupsExpanded(true);
                 }
             }
         });
-        contributionManager.add(new org.eclipse.jface.action.Action(
+        contributionManager.add(new Action(
             ResultSetMessages.grouping_panel_collapse_all_action,
-            org.jkiss.dbeaver.ui.DBeaverIcons.getImageDescriptor(org.jkiss.dbeaver.ui.UIIcon.TREE_COLLAPSE_ALL)
+            DBeaverIcons.getImageDescriptor(UIIcon.TREE_COLLAPSE_ALL)
         ) {
             @Override
             public void run() {
-                if (presentation instanceof org.jkiss.dbeaver.ui.controls.resultset.spreadsheet.SpreadsheetPresentation sp) {
+                if (presentation instanceof SpreadsheetPresentation sp) {
                     sp.setAllGroupsExpanded(false);
                 }
             }
@@ -241,7 +250,7 @@ public class GroupingPanel extends ResultSetPanelBase {
             .forEach(contributionManager::add);
     }
 
-    public void syncGroupingFromGrid(@NotNull java.util.List<org.jkiss.dbeaver.model.data.DBDAttributeBinding> attributes) {
+    public void syncGroupingFromGrid(@NotNull List<DBDAttributeBinding> attributes) {
         getGroupingResultsContainer().syncFromGrid(attributes);
         if (groupingPlaceholder != null && !groupingPlaceholder.isDisposed()) {
             groupingPlaceholder.layout(true, true);
