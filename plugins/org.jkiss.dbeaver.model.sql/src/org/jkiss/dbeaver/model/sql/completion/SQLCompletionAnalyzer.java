@@ -57,6 +57,7 @@ import org.jkiss.utils.CommonUtils;
 import java.lang.reflect.InvocationTargetException;
 import java.util.*;
 import java.util.Map.Entry;
+import java.util.function.Predicate;
 
 /**
  * Completion analyzer
@@ -225,7 +226,9 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                             case SQLConstants.KEYWORD_ON:
                                 // Join?
                                 for (DBSObject obj : rootObjects) {
-                                    makeJoinColumnProposals((DBSObjectContainer) dataSource, (DBSEntity) obj);
+                                    if (obj instanceof DBSEntity entity) {
+                                        makeJoinColumnProposals((DBSObjectContainer) dataSource, entity);
+                                    }
                                 }
                                 // Fall-thru
                             case SQLConstants.KEYWORD_SET:
@@ -235,17 +238,18 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                                 if (!request.isSimpleMode()) {
                                     boolean isLike = SQLConstants.KEYWORD_LIKE.equals(previousWord)
                                         || SQLConstants.KEYWORD_ILIKE.equals(previousWord);
-                                    boolean waitsForValue = isInLiteral || (!CommonUtils.isEmpty(prevWords) &&
-                                        isLike
-                                        || (!CommonUtils.isEmpty(prevDelimiter) &&
-                                            !prevDelimiter.endsWith(")")));
+                                    boolean hasComparisonOperator = !CommonUtils.isEmpty(prevDelimiter)
+                                        && (prevDelimiter.contains("=") || prevDelimiter.contains("<") || prevDelimiter.contains(">"));
+                                    boolean waitsForValue = isInLiteral || isLike || hasComparisonOperator;
                                     if (waitsForValue && request.getContext().isShowValues()) {
                                         for (DBSObject obj : rootObjects) {
-                                            makeProposalsFromAttributeValues(
-                                                dataSource,
-                                                wordDetector,
-                                                isInLiteral || isNumber,
-                                                (DBSEntity) obj);
+                                            if (obj instanceof DBSEntity entity) {
+                                                makeProposalsFromAttributeValues(
+                                                    dataSource,
+                                                    wordDetector,
+                                                    isInLiteral || isNumber,
+                                                    entity);
+                                            }
                                         }
                                     }
                                 }
@@ -256,29 +260,35 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                     }
                 } else if (dataSource instanceof DBSObjectContainer) {
                     // Try to get from active object
+                    DBSSchema defaultSchema = getEffectiveDefaultSchema();
+                    if (defaultSchema != null) {
+                        makeProposalsFromChildren(defaultSchema, null, false, parameters);
+                    }
+                    for (DBSObjectContainer publicScope : getPublicScopesToSearch()) {
+                        publicScope.getChildren(monitor);
+                        makeProposalsFromChildren(publicScope, null, false, parameters);
+                    }
                     DBCExecutionContext context = request.getContext().getExecutionContext();
                     if (context != null) {
                         DBCExecutionContextDefaults<?, ?> contextDefaults = context.getContextDefaults();
                         if (contextDefaults != null) {
-                            DBSSchema defaultSchema = contextDefaults.getDefaultSchema();
-                            if (defaultSchema != null) {
-                                makeProposalsFromChildren(defaultSchema, null, false, parameters);
-                            }
                             DBSCatalog defaultCatalog = contextDefaults.getDefaultCatalog();
                             if (defaultCatalog != null) {
                                 makeProposalsFromChildren(defaultCatalog, null, false, parameters);
                             }
                         }
                     }
-                    // add top level objects to proposals
-                    makeDataSourceProposals(parameters);
+                    if (proposals.isEmpty()) {
+                        // add top level objects to proposals only if nothing was found in active/public scopes
+                        makeDataSourceProposals(parameters);
+                    }
                 }
                 if (!isInLiteral) {
                     if (rootObjects != null) {
                         for (DBSObject obj : rootObjects) {
                             makeProposalsFromChildren(obj, null, false, parameters);
                         }
-                    } else if (getActiveInstanceObject() == null) {
+                    } else if (queryType != SQLCompletionRequest.QueryType.COLUMN && getActiveInstanceObject() == null) {
                         // get completion from data source
                         makeProposalsFromChildren(dataSource, null, false, parameters);
                     }
@@ -330,14 +340,17 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                         }
                     }
                     rootObject = getTableFromAlias(sc, tableAlias);
+                    if (rootObject == null && sc != dataSource) {
+                        rootObject = getTableFromAlias((DBSObjectContainer) dataSource, tableAlias);
+                    }
                     if (rootObject == null && tableAlias != null) {
-                        // Maybe alias ss a table name
+                        // Maybe alias is a table name
                         String[] allNames = SQLUtils.splitFullIdentifier(
                             tableAlias,
                             sqlDialect.getCatalogSeparator(),
                             sqlDialect.getIdentifierQuoteStrings(),
                             false);
-                        rootObject = SQLSearchUtils.findObjectByFQN(monitor, sc, request, Arrays.asList(allNames));
+                        rootObject = findObjectWithPublicScopes((DBSObjectContainer) dataSource, Arrays.asList(allNames));
                     }
                 }
                 if (rootObject != null) {
@@ -345,7 +358,17 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                 } else {
                     // Get root object or objects from active database (if any)
                     if (queryType != SQLCompletionRequest.QueryType.COLUMN && queryType != SQLCompletionRequest.QueryType.EXEC) {
-                        makeDataSourceProposals(parameters);
+                        DBSSchema defaultSchema = getEffectiveDefaultSchema();
+                        if (defaultSchema != null) {
+                            makeProposalsFromChildren(defaultSchema, wordPart, true, parameters);
+                        }
+                        for (DBSObjectContainer publicScope : getPublicScopesToSearch()) {
+                            publicScope.getChildren(monitor);
+                            makeProposalsFromChildren(publicScope, wordPart, true, parameters);
+                        }
+                        if (proposals.isEmpty() || wordPart.indexOf(syntaxManager.getStructSeparator()) != -1) {
+                            makeDataSourceProposals(parameters);
+                        }
                     }
                 }
             }
@@ -549,8 +572,15 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
     private void makeProposalsFromAttributeValues(DBPDataSource dataSource, SQLWordPartDetector wordDetector, boolean isInLiteral, DBSEntity entity) throws DBException {
         List<String> prevWords = wordDetector.getPrevWords();
         if (!prevWords.isEmpty()) {
+            int idx = prevWords.size() - 1;
+            while (idx >= 0 && ("=".equals(prevWords.get(idx)) || "<>".equals(prevWords.get(idx)) || "!=".equals(prevWords.get(idx)))) {
+                idx--;
+            }
+            if (idx < 0) {
+                return;
+            }
             // Column name?
-            String columnName = prevWords.get(prevWords.size() - 1);
+            String columnName = prevWords.get(idx);
             if (!DBUtils.isQuotedIdentifier(dataSource, columnName)) {
                 int divPos = columnName.indexOf(request.getContext().getSyntaxManager().getStructSeparator());
                 if (divPos != -1) {
@@ -590,9 +620,19 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                     }
 
                     if (CommonUtils.isEmpty(valueEnumeration) && attribute instanceof DBSAttributeEnumerable) {
+                        String pattern = null;
+                        if (isInLiteral) {
+                            pattern = DBUtils.getUnQuotedIdentifier(dataSource, wordDetector.getFullWord());
+                            if (pattern != null && pattern.startsWith("'") && pattern.endsWith("'") && pattern.length() >= 2) {
+                                pattern = pattern.substring(1, pattern.length() - 1);
+                            }
+                            if (CommonUtils.isEmpty(pattern)) {
+                                pattern = null;
+                            }
+                        }
                         valueEnumeration = ((DBSAttributeEnumerable) attribute).getValueEnumeration(
                             session,
-                            isInLiteral ? wordDetector.getFullWord() : null,
+                            pattern,
                             MAX_ATTRIBUTE_VALUE_PROPOSALS,
                             false,
                             false,
@@ -889,8 +929,11 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             if (childObject == null) {
                 if (i == 0) {
                     // Assume it's a table alias ?
-                    childObject  = getTableFromAlias(sc, token);
-                    if (childObject == null  && !request.isSimpleMode()) {
+                    childObject = getTableFromAlias(sc, token);
+                    if (childObject == null && sc != rootContainer) {
+                        childObject = getTableFromAlias(rootContainer, token);
+                    }
+                    if (childObject == null && !request.isSimpleMode()) {
                         // Search using structure assistant
                         DBSStructureAssistant structureAssistant = DBUtils.getAdapter(DBSStructureAssistant.class, sc);
                         if (structureAssistant != null) {
@@ -976,19 +1019,66 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             token = token.substring(0, token.length() - 1);
         }
 
-        final Map<String, String> names = tableRefsAnalyzer.getFilteredTableReferences(token, false);
+        Map<String, String> names = tableRefsAnalyzer.getFilteredTableReferences(token, false);
+        if (names.isEmpty() && CommonUtils.isNotEmpty(token)) {
+            for (Entry<String, String> entry : tableRefsAnalyzer.getTableAliasesFromQuery().entrySet()) {
+                if (token.equalsIgnoreCase(entry.getKey()) || token.equalsIgnoreCase(entry.getValue())) {
+                    names = Map.of(entry.getValue(), entry.getKey());
+                    break;
+                }
+            }
+        }
         List<DBSObject> objects = new ArrayList<>();
         for (Entry<String, String> name : names.entrySet()) {
             if (name != null && CommonUtils.isNotEmpty(name.getKey())) {
                 final String[][] quoteStrings = sqlDialect.getIdentifierQuoteStrings();
                 final String[] allNames = SQLUtils.splitFullIdentifier(name.getKey(), catalogSeparator, quoteStrings, false);
-                DBSObject obj = SQLSearchUtils.findObjectByFQN(monitor, sc, request, Arrays.asList(allNames));
+                DBSObject obj = findObjectWithPublicScopes(sc, Arrays.asList(allNames));
                 if (obj != null) {
                     objects.add(obj);
                 }
             }
         }
         return objects;
+    }
+
+    @Nullable
+    private DBSObject findObjectWithPublicScopes(@NotNull DBSObjectContainer sc, @NotNull List<String> allNames) {
+        DBPDataSource dataSource = request.getContext().getDataSource();
+        if (dataSource == null || allNames.isEmpty()) {
+            return null;
+        }
+        DBSObject obj = null;
+        if (allNames.size() == 1) {
+            try {
+                String rawName = DBUtils.getUnQuotedIdentifier(dataSource, allNames.get(0));
+                String targetName = DBObjectNameCaseTransformer.transformName(dataSource, rawName);
+                if (targetName != null) {
+                    // 1. Check active container/schema directly (fast, no global StructureAssistant scan)
+                    obj = sc.getChild(monitor, targetName);
+                    if (obj == null) {
+                        DBSSchema defaultSchema = getEffectiveDefaultSchema();
+                        if (defaultSchema != null && defaultSchema != sc) {
+                            obj = defaultSchema.getChild(monitor, targetName);
+                        }
+                    }
+                    // 2. Check public visibility scopes (e.g. Oracle PUBLIC schema)
+                    if (obj == null) {
+                        for (DBSObjectContainer publicScope : getPublicScopesToSearch()) {
+                            obj = publicScope.getChild(monitor, targetName);
+                            if (obj != null) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            } catch (DBException e) {
+                log.debug("Failed to search object in active/public scopes: " + e.getMessage());
+            }
+        } else {
+            obj = SQLSearchUtils.findObjectByFQN(monitor, sc, request, allNames);
+        }
+        return resolveAliasTarget(obj);
     }
     
     @Nullable
@@ -1011,15 +1101,39 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             token = token.substring(0, token.length() - 1);
         }
 
-        final Map<String, String> names = tableRefsAnalyzer.getFilteredTableReferences(token, false);
+        Map<String, String> names = tableRefsAnalyzer.getFilteredTableReferences(token, false);
+        if (names.isEmpty() && CommonUtils.isNotEmpty(token)) {
+            for (Entry<String, String> entry : tableRefsAnalyzer.getTableAliasesFromQuery().entrySet()) {
+                if (token.equalsIgnoreCase(entry.getKey()) || token.equalsIgnoreCase(entry.getValue())) {
+                    names = Map.of(entry.getValue(), entry.getKey());
+                    break;
+                }
+            }
+        }
         for (Entry<String, String> name : names.entrySet()) {
             if (name != null && CommonUtils.isNotEmpty(name.getKey())) {
                 final String[][] quoteStrings = sqlDialect.getIdentifierQuoteStrings();
                 final String[] allNames = SQLUtils.splitFullIdentifier(name.getKey(), catalogSeparator, quoteStrings, false);
-                return SQLSearchUtils.findObjectByFQN(monitor, sc, request, Arrays.asList(allNames));
+                return findObjectWithPublicScopes(sc, Arrays.asList(allNames));
             }
         }
         return null;
+    }
+
+
+    @Nullable
+    private DBSObject resolveAliasTarget(@Nullable DBSObject obj) {
+        if (obj instanceof DBSAlias alias) {
+            try {
+                DBSObject target = alias.getTargetObject(monitor);
+                if (target != null) {
+                    return target;
+                }
+            } catch (DBException e) {
+                log.debug("Failed to resolve synonym target object: " + e.getMessage());
+            }
+        }
+        return obj;
     }
 
     public void setCheckNavigatorNodes(boolean check) {
@@ -1058,6 +1172,10 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             }
         } else if (parent instanceof DBSEntity entity) {
             children = entity.getAttributes(mdMonitor);
+            // Load columns directly from metadata if the target table/view wasn't cached yet
+            if (CommonUtils.isEmpty(children) && mdMonitor != monitor) {
+                children = entity.getAttributes(monitor);
+            }
         }
         if (children != null && !children.isEmpty()) {
             //boolean isJoin = SQLConstants.KEYWORD_JOIN.equals(request.wordDetector.getPrevKeyWord());
@@ -1076,6 +1194,9 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             }
             StringBuilder combinedMatch = new StringBuilder();
             for (DBSObject child : children) {
+                if (child instanceof DBSAlias alias && !isQueryableAlias(alias)) {
+                    continue;
+                }
                 if (DBUtils.isHiddenObject(child)) {
                     // Skip hidden
                     continue;
@@ -1216,6 +1337,9 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
     }
 
     private SQLCompletionProposalBase makeProposalsFromObject(DBSObject object, boolean useShortName, Map<String, Object> params) {
+        if (object instanceof DBSAlias || object instanceof DBSAttributeBase) {
+            return makeProposalsFromObject(object, useShortName, DBValueFormatting.getObjectImage(object), params);
+        }
         DBNNode node;
         if (request.getContext().getDataSource().getContainer().isExtraMetadataReadEnabled()) {
             node = DBNUtils.getNodeByObject(monitor, object, false);
@@ -1248,11 +1372,14 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
         if (SQLConstants.KEYWORD_FROM.equals(prevWord) ||
             SQLConstants.KEYWORD_INTO.equals(prevWord) ||
             SQLConstants.KEYWORD_JOIN.equals(prevWord)) {
-            if (object instanceof DBSEntity) {
+            boolean isQueryableSynonym = object instanceof DBSAlias dbsAlias && isQueryableAlias(dbsAlias);
+            DBSEntity targetEntity = object instanceof DBSEntity ent ? ent : null;
+            DBPDataSource objectDataSource = object instanceof DBSObject dbsObj ? dbsObj.getDataSource() : request.getContext().getDataSource();
+            if ((targetEntity != null || isQueryableSynonym) && objectDataSource != null) {
                 aliasMode = SQLTableAliasInsertMode
-                    .fromPreferences(((DBSEntity) object).getDataSource().getContainer().getPreferenceStore());
+                    .fromPreferences(objectDataSource.getContainer().getPreferenceStore());
             }
-            if (aliasMode != SQLTableAliasInsertMode.NONE) {
+            if (aliasMode != SQLTableAliasInsertMode.NONE && (targetEntity != null || isQueryableSynonym)) {
                 SQLDialect dialect = SQLUtils.getDialectFromObject(object);
                 if (dialect.supportsAliasInSelect() && request.getActiveQuery() != null) {
                     String firstKeyword = SQLUtils.getFirstKeyword(dialect, request.getActiveQuery().getText());
@@ -1285,17 +1412,23 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                                 namesFinder.getTables(sqlStatement);
                             }
                         }
-                        // It is table name completion after FROM. Auto-generate table alias
+                        // Generate table alias using the synonym name when completing a DBSAlias
                         SQLDialect sqlDialect = SQLUtils.getDialectFromObject(object);
-                        alias = SQLUtils.generateEntityAlias((DBSEntity) object, s -> {
-                            if (aliases.contains(s) || sqlDialect.getKeywordType(s) != null) {
-                                return true;
-                            }
-                            return !tableRefsAnalyzer.getFilteredTableReferences(s, false).isEmpty();
-                        });
-                        if (alias.equalsIgnoreCase(object.getName())) {
-                            // Don't use alias, when it's identical to entity name
-                            alias = "";
+                        if (object instanceof DBSEntity entity) {
+                            alias = SQLUtils.generateEntityAlias(entity, s -> {
+                                if (aliases.contains(s) || sqlDialect.getKeywordType(s) != null) {
+                                    return true;
+                                }
+                                return !tableRefsAnalyzer.getFilteredTableReferences(s, false).isEmpty();
+                            });
+                        } else {
+                            // Use synonym name instead of underlying target table name
+                            alias = generateAliasFromName(object.getName(), sqlDialect, s -> {
+                                if (aliases.contains(s) || sqlDialect.getKeywordType(s) != null) {
+                                    return true;
+                                }
+                                return !tableRefsAnalyzer.getFilteredTableReferences(s, false).isEmpty();
+                            });
                         }
                     }
                 }
@@ -1323,6 +1456,22 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             if (aliasMode != SQLTableAliasInsertMode.NONE) {
                 Map<String, String> table2Alices = tableRefsAnalyzer.getTableAliasesFromQuery();
                 alias = table2Alices.get(tableName);
+                if (alias == null && parentObject != null
+                    && request.getContext().getDataSource() instanceof DBSObjectContainer dsContainer) {
+                    for (Map.Entry<String, String> entry : table2Alices.entrySet()) {
+                        String[] allNames = SQLUtils.splitFullIdentifier(
+                            entry.getKey(),
+                            sqlDialect.getCatalogSeparator(),
+                            sqlDialect.getIdentifierQuoteStrings(),
+                            false
+                        );
+                        DBSObject resolved = findObjectWithPublicScopes(dsContainer, Arrays.asList(allNames));
+                        if (resolved == parentObject) {
+                            alias = entry.getValue();
+                            break;
+                        }
+                    }
+                }
                 String wordPart = request.getWordDetector().getWordPart();
                 objectName = DBUtils.getQuotedIdentifier(object);
                 if (wordPart.isEmpty()) {
@@ -1345,12 +1494,12 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             // replace with full qualified name
             if (dataSource != null
                 && !request.getContext().isUseShortNames()
-                && object instanceof DBSObjectReference
+                && object instanceof DBSObjectReference structObject
                 && request.getWordDetector().getFullWord()
                     .indexOf(request.getContext().getSyntaxManager().getStructSeparator()) == -1) {
-                DBSObjectReference structObject = (DBSObjectReference) object;
                 DBSObject objectContainer = structObject.getContainer();
-                if (objectContainer != null) {
+                boolean isPublicContainer = objectContainer != null && "PUBLIC".equalsIgnoreCase(objectContainer.getName());
+                if (objectContainer != null && !isPublicContainer) {
                     DBSObject selectedObject = getActiveInstanceObject();
                     if (selectedObject != null && selectedObject != objectContainer) {
                         if (DBSProcedure.class.isAssignableFrom(structObject.getObjectClass())) {
@@ -1365,11 +1514,16 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
                 }
             }
             if (replaceString == null) {
-                if (request.getContext().isUseFQNames() && object instanceof DBPQualifiedObject qo) {
+                boolean isPublicSynonym = object instanceof DBSAlias dbsAlias
+                    && dbsAlias.getParentObject() != null
+                    && "PUBLIC".equalsIgnoreCase(dbsAlias.getParentObject().getName());
+                if (!isPublicSynonym && request.getContext().isUseFQNames() && object instanceof DBPQualifiedObject qo) {
                     replaceString = qo.getFullyQualifiedName(DBPEvaluationContext.DML);
                     isFQName = true;
-                } else {
+                } else if (dataSource != null) {
                     replaceString = DBUtils.getQuotedIdentifier(dataSource, object.getName());
+                } else {
+                    replaceString = object.getName();
                 }
             }
         }
@@ -1392,6 +1546,38 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             isSingleObject,
             object,
             params);
+    }
+
+    @NotNull
+    private static String generateAliasFromName(
+        @NotNull String entityName,
+        @NotNull SQLDialect dialect,
+        @NotNull Predicate<String> aliasChecker
+    ) {
+        String unquotedName = DBUtils.getUnQuotedIdentifier(entityName, dialect.getIdentifierQuoteStrings());
+        StringBuilder alias = new StringBuilder();
+        boolean prevUpper = false;
+        for (int i = 0; i < unquotedName.length(); i++) {
+            char c = unquotedName.charAt(i);
+            if (i == 0 || (!Character.isLetterOrDigit(c) && i + 1 < unquotedName.length())) {
+                char nextChar = i == 0 ? c : unquotedName.charAt(i + 1);
+                if (Character.isLetter(nextChar)) {
+                    alias.append(Character.toLowerCase(nextChar));
+                }
+                prevUpper = Character.isUpperCase(nextChar);
+            } else if (Character.isUpperCase(c) && !prevUpper) {
+                alias.append(Character.toLowerCase(c));
+                prevUpper = true;
+            } else {
+                prevUpper = Character.isUpperCase(c);
+            }
+        }
+        String baseAlias = alias.isEmpty() ? unquotedName.toLowerCase(Locale.ENGLISH) : alias.toString();
+        String result = baseAlias;
+        for (int index = 1; aliasChecker.test(result); index++) {
+            result = baseAlias + index;
+        }
+        return result;
     }
  
     /*
@@ -1488,6 +1674,69 @@ public class SQLCompletionAnalyzer implements DBRRunnableParametrized<DBRProgres
             description,
             null,
             Collections.emptyMap());
+    }
+
+    @NotNull
+    private List<DBSObjectContainer> getPublicScopesToSearch() {
+        List<DBSObjectContainer> scopes = new ArrayList<>();
+        DBSSchema defaultSchema = getEffectiveDefaultSchema();
+        if (defaultSchema instanceof DBSVisibilityScopeProvider scopeProvider) {
+            try {
+                for (DBSObjectContainer publicScope : scopeProvider.getPublicScopes(monitor)) {
+                    if (publicScope != null && publicScope != defaultSchema) {
+                        scopes.add(publicScope);
+                    }
+                }
+            } catch (DBException e) {
+                log.debug("Failed to obtain public scopes: " + e.getMessage());
+            }
+        } else if (request.getContext().getDataSource() instanceof DBSObjectContainer dsContainer) {
+            try {
+                if (dsContainer.getChild(monitor, "PUBLIC") instanceof DBSObjectContainer publicContainer
+                    && publicContainer != defaultSchema
+                ) {
+                    scopes.add(publicContainer);
+                }
+            } catch (DBException e) {
+                log.debug("Failed to obtain PUBLIC schema: " + e.getMessage());
+            }
+        }
+        return scopes;
+    }
+
+    @Nullable
+    private DBSSchema getEffectiveDefaultSchema() {
+        DBCExecutionContext context = request.getContext().getExecutionContext();
+        if (context != null && context.getContextDefaults() != null) {
+            DBSSchema defaultSchema = context.getContextDefaults().getDefaultSchema();
+            if (defaultSchema != null) {
+                return defaultSchema;
+            }
+        }
+        DBSObject activeObject = getActiveInstanceObject();
+        if (activeObject instanceof DBSSchema schema) {
+            return schema;
+        }
+        return null;
+    }
+
+    private static boolean isQueryableAlias(@NotNull DBSAlias alias) {
+        String name = alias.getName();
+        if (name == null || name.contains("/")) {
+            return false;
+        }
+        try {
+            java.lang.reflect.Method getObjectType = alias.getClass().getMethod("getObjectType");
+            Object objType = getObjectType.invoke(alias);
+            if (objType != null) {
+                String typeName = objType.toString().toUpperCase(Locale.ENGLISH);
+                return typeName.contains("TABLE")
+                    || typeName.contains("VIEW")
+                    || typeName.contains("SYNONYM");
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return true;
     }
 
 }

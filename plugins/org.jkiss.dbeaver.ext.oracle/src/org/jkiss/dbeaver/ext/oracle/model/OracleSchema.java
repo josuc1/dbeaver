@@ -488,6 +488,9 @@ public class OracleSchema extends OracleGlobalObject implements
 
     @Override
     public Collection<DBSObject> getChildren(@NotNull DBRProgressMonitor monitor) throws DBException {
+        if (isPublic()) {
+            return synonymsAsChildren ? new ArrayList<>(synonymCache.getAllObjects(monitor, this)) : Collections.emptyList();
+        }
         List<DBSObject> children = new ArrayList<>(getTableCache().getAllObjects(monitor, this));
         if (synonymsAsChildren) {
             children.addAll(synonymCache.getAllObjects(monitor, this));
@@ -503,6 +506,9 @@ public class OracleSchema extends OracleGlobalObject implements
     public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName)
         throws DBException
     {
+        if (isPublic()) {
+            return synonymsAsChildren ? synonymCache.getObject(monitor, this, childName) : null;
+        }
         final OracleTableBase table = getTableCache().getObject(monitor, this, childName);
         if (table != null) {
             return table;
@@ -1791,34 +1797,45 @@ public class OracleSchema extends OracleGlobalObject implements
     }
 
     /**
-     * Sequence cache implementation
+     * Synonym cache implementation
      */
     static class SynonymCache extends JDBCObjectLookupCache<OracleSchema, OracleSynonym> {
         @NotNull
         @Override
         public JDBCStatement prepareLookupStatement(@NotNull JDBCSession session, @NotNull OracleSchema owner, @Nullable OracleSynonym object, @Nullable String objectName) throws SQLException
         {
-            String synonymTypeFilter = (session.getDataSource().getContainer().getPreferenceStore().getBoolean(OracleConstants.PREF_DBMS_READ_ALL_SYNONYMS) ?
-                "" :
-                "AND O.OBJECT_TYPE NOT IN ('JAVA CLASS','PACKAGE BODY')\n");
-
+            boolean readAllSynonyms = session.getDataSource().getContainer().getPreferenceStore().getBoolean(OracleConstants.PREF_DBMS_READ_ALL_SYNONYMS);
             String synonymName = object != null ? object.getName() : objectName;
+            boolean filterPublicNonQueryable = owner.isPublic() && !readAllSynonyms && synonymName == null;
+
+            String synonymTypeFilter = readAllSynonyms
+                ? ""
+                : (filterPublicNonQueryable
+                    ? "AND O.OBJECT_TYPE IN ('TABLE','VIEW','MATERIALIZED VIEW','SYNONYM')\n"
+                    : "AND O.OBJECT_TYPE NOT IN ('JAVA CLASS','PACKAGE BODY')\n");
+
+            String javaNameExclusion = filterPublicNonQueryable
+                ? " AND S.SYNONYM_NAME NOT LIKE '%/%' AND S.TABLE_NAME NOT LIKE '%/%'"
+                : "";
 
             StringBuilder sql = new StringBuilder();
             sql.append("SELECT OWNER, SYNONYM_NAME, MAX(TABLE_OWNER) as TABLE_OWNER, MAX(TABLE_NAME) as TABLE_NAME, MAX(DB_LINK) as DB_LINK, MAX(OBJECT_TYPE) as OBJECT_TYPE FROM (\n")
                 .append("SELECT S.*, NULL OBJECT_TYPE FROM ")
                 .append(OracleUtils.getAdminAllViewPrefix(session.getProgressMonitor(), owner.getDataSource(), "SYNONYMS"))
-                .append(" S WHERE S.OWNER = ?");
+                .append(" S WHERE S.OWNER = ?").append(javaNameExclusion);
             if (synonymName != null) sql.append(" AND S.SYNONYM_NAME = ?");
             sql
                 .append("\nUNION ALL\n")
                 .append("SELECT S.*,O.OBJECT_TYPE FROM ").append(OracleUtils.getAdminAllViewPrefix(session.getProgressMonitor(), owner.getDataSource(), "SYNONYMS")).append(" S, ")
                 .append(OracleUtils.getAdminAllViewPrefix(session.getProgressMonitor(), owner.getDataSource(), "OBJECTS")).append(" O\n")
-                .append("WHERE S.OWNER = ?\n");
+                .append("WHERE S.OWNER = ?").append(javaNameExclusion).append("\n");
             if (synonymName != null) sql.append(" AND S.SYNONYM_NAME = ? ");
             sql.append(synonymTypeFilter)
                 .append("AND O.OWNER=S.TABLE_OWNER AND O.OBJECT_NAME=S.TABLE_NAME AND O.SUBOBJECT_NAME IS NULL\n)\n");
             sql.append("GROUP BY OWNER, SYNONYM_NAME");
+            if (filterPublicNonQueryable) {
+                sql.append("\nHAVING MAX(OBJECT_TYPE) IN ('TABLE','VIEW','MATERIALIZED VIEW','SYNONYM') OR MAX(DB_LINK) IS NOT NULL");
+            }
             if (synonymName == null) {
                 sql.append("\nORDER BY SYNONYM_NAME");
             }

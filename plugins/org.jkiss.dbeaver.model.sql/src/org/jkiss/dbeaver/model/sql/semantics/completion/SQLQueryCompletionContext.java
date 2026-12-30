@@ -498,6 +498,9 @@ public abstract class SQLQueryCompletionContext {
                 for (DBSObjectContainer container : containers) {
                     Collection<? extends DBSObject> children = container.getChildren(monitor);
                     for (DBSObject child : children) {
+                        if (child instanceof DBSAlias alias && !isQueryableAlias(alias)) {
+                            continue;
+                        }
                         if (!DBUtils.isHiddenObject(child) && (filter == null || filter.test(child))) {
                             SQLQueryWordEntry childName = makeFilterInfo(filterOrNull, child.getName());
                             int score = childName.matches(filterOrNull, this.searchInsideWords);
@@ -1438,26 +1441,43 @@ public abstract class SQLQueryCompletionContext {
                     return Collections.emptyList();
                 }
                 DBCExecutionContextDefaults<?, ?> defaults = dbcExecutionContext.getContextDefaults();
-                if (defaults != null) {
-                    DBSSchema defaultSchema = defaults.getDefaultSchema();
-                    DBSCatalog defaultCatalog = defaults.getDefaultCatalog();
-                    if (defaultCatalog == null && defaultSchema == null
-                        && dbcExecutionContext.getDataSource() instanceof DBSObjectContainer container
-                    ) {
-                        return List.of(container);
-                    } else if (defaultCatalog != null && request.getContext().isSearchGlobally()) {
-                        Set<DBSObjectContainer> result = new HashSet<>();
-                        findAllSchemaContainers(monitor, defaultCatalog, result);
-                        return result;
-                    } else if (defaultCatalog != null && defaultSchema == null) {
-                        return List.of(defaultCatalog);
-                    } else if (defaultSchema != null) {
-                        return List.of(defaultSchema);
-                    }
-                } else if (dbcExecutionContext.getDataSource() instanceof DBSObjectContainer container) {
-                    return List.of(container);
+                DBSSchema defaultSchema = defaults != null ? defaults.getDefaultSchema() : null;
+                if (defaultSchema == null && DBUtils.getActiveInstanceObject(dbcExecutionContext) instanceof DBSSchema activeSchema) {
+                    defaultSchema = activeSchema;
                 }
-                return Collections.emptyList();
+
+                Set<DBSObjectContainer> result = new LinkedHashSet<>();
+                if (defaults != null && defaults.getDefaultCatalog() != null && request.getContext().isSearchGlobally()) {
+                    findAllSchemaContainers(monitor, defaults.getDefaultCatalog(), result);
+                } else if (defaultSchema != null) {
+                    result.add(defaultSchema);
+                } else if (defaults != null && defaults.getDefaultCatalog() != null) {
+                    result.add(defaults.getDefaultCatalog());
+                } else if (dbcExecutionContext.getDataSource() instanceof DBSObjectContainer container) {
+                    result.add(container);
+                }
+
+                // Include public visibility scopes (such as Oracle PUBLIC schema for public synonyms)
+                if (defaultSchema instanceof DBSVisibilityScopeProvider scopeProvider) {
+                    try {
+                        for (DBSObjectContainer publicScope : scopeProvider.getPublicScopes(monitor)) {
+                            if (publicScope != null) {
+                                result.add(publicScope);
+                            }
+                        }
+                    } catch (DBException e) {
+                        log.debug("Failed to obtain public visibility scopes: " + e.getMessage());
+                    }
+                } else if (dbcExecutionContext.getDataSource() instanceof DBSObjectContainer dsContainer) {
+                    try {
+                        if (dsContainer.getChild(monitor, "PUBLIC") instanceof DBSObjectContainer publicContainer) {
+                            result.add(publicContainer);
+                        }
+                    } catch (DBException e) {
+                        log.debug("Failed to obtain PUBLIC schema: " + e.getMessage());
+                    }
+                }
+                return result;
             }
 
             private void findAllSchemaContainers(
@@ -1573,7 +1593,7 @@ public abstract class SQLQueryCompletionContext {
             ) throws DBException {
                 this.collectImmediateChildren(
                     monitor, knownSources, containers,
-                    o -> o instanceof DBSTable || o instanceof DBSView,
+                    o -> o instanceof DBSTable || o instanceof DBSView || o instanceof DBSAlias,
                     contextObjext, filterOrNull, accumulator
                 );
             }
@@ -1641,6 +1661,25 @@ public abstract class SQLQueryCompletionContext {
             }
         }
         return exposedContexts;
+    }
+
+    private static boolean isQueryableAlias(@NotNull DBSAlias alias) {
+        String name = alias.getName();
+        if (name == null || name.contains("/")) {
+            return false;
+        }
+        try {
+            java.lang.reflect.Method getObjectType = alias.getClass().getMethod("getObjectType");
+            Object objType = getObjectType.invoke(alias);
+            if (objType != null) {
+                String typeName = objType.toString().toUpperCase(Locale.ENGLISH);
+                return typeName.contains("TABLE")
+                    || typeName.contains("VIEW")
+                    || typeName.contains("SYNONYM");
+            }
+        } catch (ReflectiveOperationException ignored) {
+        }
+        return true;
     }
 
     @FunctionalInterface

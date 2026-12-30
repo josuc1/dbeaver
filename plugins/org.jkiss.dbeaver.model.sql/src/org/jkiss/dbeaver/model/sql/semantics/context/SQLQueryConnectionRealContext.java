@@ -22,18 +22,23 @@ import org.jkiss.dbeaver.DBException;
 import org.jkiss.dbeaver.Log;
 import org.jkiss.dbeaver.model.DBUtils;
 import org.jkiss.dbeaver.model.exec.DBCExecutionContext;
+import org.jkiss.dbeaver.model.impl.DBObjectNameCaseTransformer;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
 import org.jkiss.dbeaver.model.sql.SQLDialect;
 import org.jkiss.dbeaver.model.sql.SQLSearchUtils;
 import org.jkiss.dbeaver.model.sql.parser.SQLIdentifierDetector;
 import org.jkiss.dbeaver.model.sql.semantics.SQLQueryVariablesSubset;
 import org.jkiss.dbeaver.model.sql.semantics.model.select.SQLQueryRowsSourceModel;
+import org.jkiss.dbeaver.model.struct.DBSAlias;
 import org.jkiss.dbeaver.model.struct.DBSDataType;
 import org.jkiss.dbeaver.model.struct.DBSObject;
 import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.dbeaver.model.struct.DBSVisibilityScopeProvider;
+import org.jkiss.dbeaver.model.struct.rdb.DBSSchema;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -95,49 +100,90 @@ public class SQLQueryConnectionRealContext extends SQLQueryConnectionContext {
     @Override
     protected List<? extends DBSObject> findRealObjectsImpl(@NotNull DBRProgressMonitor monitor, @NotNull List<String> objectName) {
         if (this.executionContext.getDataSource() instanceof DBSObjectContainer container) {
-            List<? extends DBSObject> objs = SQLSearchUtils.findObjectsByFQN(
-                monitor,
-                container,
-                this.executionContext,
-                objectName,
-                false,
-                this.identifierDetector,
-                this.validateFunctions
-            );
-            if (objs.isEmpty()) {
-                DBSVisibilityScopeProvider scopeProvider =
-                    DBUtils.getSelectedObject(this.executionContext) instanceof DBSVisibilityScopeProvider currentScope
-                        ? currentScope
-                        : (this.executionContext.getDataSource() instanceof DBSVisibilityScopeProvider contextScope
-                            ? contextScope : null);
-                if (scopeProvider != null) {
-                    try {
-                        for (DBSObjectContainer scope : scopeProvider.getPublicScopes(monitor)) {
-                            objs = SQLSearchUtils.findObjectsByFQN(
-                                monitor,
-                                scope,
-                                this.executionContext,
-                                objectName,
-                                false,
-                                this.identifierDetector,
-                                this.validateFunctions
-                            );
-                            if (!objs.isEmpty()) {
-                                break;
+            List<? extends DBSObject> objs = Collections.emptyList();
+            DBSObject selectedObject = DBUtils.getSelectedObject(this.executionContext);
+            if (selectedObject == null) {
+                selectedObject = DBUtils.getActiveInstanceObject(this.executionContext);
+            }
+            DBSVisibilityScopeProvider scopeProvider =
+                selectedObject instanceof DBSVisibilityScopeProvider currentScope
+                    ? currentScope
+                    : (this.executionContext.getDataSource() instanceof DBSVisibilityScopeProvider contextScope
+                        ? contextScope : null);
+
+            if (objectName.size() == 1) {
+                try {
+                    String rawName = DBUtils.getUnQuotedIdentifier(this.executionContext.getDataSource(), objectName.get(0));
+                    String transformedName = DBObjectNameCaseTransformer.transformName(this.executionContext.getDataSource(), rawName);
+                    if (transformedName != null) {
+                        // 1. Direct lookup in active schema (fast, avoids global StructureAssistant scan)
+                        if (selectedObject instanceof DBSSchema activeSchema) {
+                            DBSObject child = activeSchema.getChild(monitor, transformedName);
+                            if (child != null) {
+                                objs = List.of(child);
                             }
                         }
-                    } catch (DBException e) {
-                        String name = String.join(Character.toString(this.executionContext.getDataSource().getSQLDialect()
-                            .getStructSeparator()), objectName);
-                        log.error("Failed to resolve real database object " + name, e);
+                        // 2. Direct lookup in public visibility scopes (e.g. Oracle PUBLIC schema in memory)
+                        if (objs.isEmpty() && scopeProvider != null) {
+                            for (DBSObjectContainer scope : scopeProvider.getPublicScopes(monitor)) {
+                                if (scope != null) {
+                                    DBSObject child = scope.getChild(monitor, transformedName);
+                                    if (child != null) {
+                                        objs = List.of(child);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (objs.isEmpty()) {
+                            DBSObject publicSchemaObj = container.getChild(monitor, "PUBLIC");
+                            if (publicSchemaObj instanceof DBSObjectContainer publicContainer) {
+                                DBSObject child = publicContainer.getChild(monitor, transformedName);
+                                if (child != null) {
+                                    objs = List.of(child);
+                                }
+                            }
+                        }
                     }
+                } catch (DBException e) {
+                    log.debug("Failed to resolve object in active/public scopes: " + e.getMessage());
                 }
+            }
+
+            // Fallback to FQN search for multi-part names or objects outside active/public scopes
+            if (objs.isEmpty()) {
+                objs = SQLSearchUtils.findObjectsByFQN(
+                    monitor,
+                    container,
+                    this.executionContext,
+                    objectName,
+                    false,
+                    this.identifierDetector,
+                    this.validateFunctions
+                );
+            }
+
+            // Resolve synonym/alias targets (e.g. OracleSynonym -> OracleTable / OracleView)
+            if (!objs.isEmpty()) {
+                List<DBSObject> resolvedObjs = new ArrayList<>(objs.size());
+                for (DBSObject obj : objs) {
+                    if (obj instanceof DBSAlias alias) {
+                        try {
+                            DBSObject target = alias.getTargetObject(monitor);
+                            if (target != null) {
+                                resolvedObjs.add(target);
+                                continue;
+                            }
+                        } catch (DBException e) {
+                            log.debug("Failed to resolve synonym target object: " + e.getMessage());
+                        }
+                    }
+                    resolvedObjs.add(obj);
+                }
+                return resolvedObjs;
             }
             return objs;
         } else {
-            // Semantic analyser should never be used for databases, which doesn't support table lookup
-            // It's managed by LSMDialectRegistry (see org.jkiss.dbeaver.lsm.dialectSyntax extension point)
-            // so that analysers could be created only for supported dialects.
             throw new UnsupportedOperationException(
                 "Semantic analyser should never be used for databases, which doesn't support table lookup");
         }

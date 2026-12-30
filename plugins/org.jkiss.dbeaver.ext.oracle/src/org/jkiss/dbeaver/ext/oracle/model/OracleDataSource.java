@@ -17,6 +17,8 @@
 package org.jkiss.dbeaver.ext.oracle.model;
 
 import org.eclipse.osgi.util.NLS;
+import org.eclipse.core.runtime.IStatus;
+import org.eclipse.core.runtime.Status;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
 import org.jkiss.dbeaver.DBDatabaseException;
@@ -52,6 +54,7 @@ import org.jkiss.dbeaver.model.impl.jdbc.cache.JDBCStructCache;
 import org.jkiss.dbeaver.model.meta.Association;
 import org.jkiss.dbeaver.model.meta.ForTest;
 import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.model.runtime.AbstractJob;
 import org.jkiss.dbeaver.model.sql.SQLConstants;
 import org.jkiss.dbeaver.model.sql.SQLState;
 import org.jkiss.dbeaver.model.struct.DBSDataType;
@@ -623,6 +626,24 @@ public class OracleDataSource extends JDBCDataSource implements DBPObjectStatist
                 }
             }
             getDataTypeCache().setCache(dtList);
+        }
+
+        // Preload PUBLIC synonyms asynchronously upon connection when enabled
+        if (CommonUtils.toBoolean(connectionInfo.getProviderProperty(OracleConstants.PROP_SEARCH_METADATA_IN_SYNONYMS))) {
+            new AbstractJob("Preload Oracle PUBLIC synonyms") {
+                @NotNull
+                @Override
+                protected IStatus run(@NotNull DBRProgressMonitor jobMonitor) {
+                    try {
+                        if (publicSchema != null) {
+                            publicSchema.getSynonyms(jobMonitor);
+                        }
+                    } catch (DBException e) {
+                        log.debug("Failed to preload PUBLIC synonyms: " + e.getMessage());
+                    }
+                    return Status.OK_STATUS;
+                }
+            }.schedule();
         }
     }
 

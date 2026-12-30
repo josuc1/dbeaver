@@ -34,6 +34,7 @@ import org.jkiss.dbeaver.model.sql.semantics.SQLQuerySymbolEntry;
 import org.jkiss.dbeaver.model.sql.semantics.completion.SQLQueryCompletionItem.*;
 import org.jkiss.dbeaver.model.sql.semantics.context.SQLQueryRowsSourceContext;
 import org.jkiss.dbeaver.model.sql.semantics.model.select.SQLQueryRowsLocalTableModel;
+import org.jkiss.dbeaver.model.struct.DBSAlias;
 import org.jkiss.dbeaver.model.struct.DBSObject;
 import org.jkiss.dbeaver.model.struct.DBSObjectContainer;
 import org.jkiss.dbeaver.model.struct.rdb.DBSProcedureParameter;
@@ -165,7 +166,49 @@ public class SQLQueryCompletionTextProvider implements SQLQueryCompletionItemVis
     @NotNull
     @Override
     public String visitNamedObject(@NotNull SQLDbNamedObjectCompletionItem namedObject) {
-        return this.prepareObjectName(namedObject);
+        String suffix = "";
+        if (namedObject.object instanceof DBSAlias &&
+            this.queryCompletionContext.getInspectionResult().expectingTableSourceIntroduction() &&
+            this.aliasMode != SQLTableAliasInsertMode.NONE &&
+            dialect.supportsAliasInSelect()) {
+            String alias = generateAliasFromName(
+                namedObject.object.getName(),
+                s -> dialect.getKeywordType(s) != null ||
+                    this.queryCompletionContext.getAliasesInUse().contains(s.toLowerCase()) ||
+                    (this.queryCompletionContext.getDataContext() != null
+                        && this.queryCompletionContext.getDataContext().resolveSource(monitor, List.of(s)) != null)
+            );
+            suffix = this.prepareAliasPrefix() + this.convertCaseIfNeeded(alias);
+        }
+        return this.prepareObjectName(namedObject) + suffix;
+    }
+
+    @NotNull
+    private String generateAliasFromName(@NotNull String entityName, @NotNull java.util.function.Predicate<String> aliasChecker) {
+        String unquotedName = DBUtils.getUnQuotedIdentifier(entityName, dialect.getIdentifierQuoteStrings());
+        StringBuilder alias = new StringBuilder();
+        boolean prevUpper = false;
+        for (int i = 0; i < unquotedName.length(); i++) {
+            char c = unquotedName.charAt(i);
+            if (i == 0 || (!Character.isLetterOrDigit(c) && i + 1 < unquotedName.length())) {
+                char nextChar = i == 0 ? c : unquotedName.charAt(i + 1);
+                if (Character.isLetter(nextChar)) {
+                    alias.append(Character.toLowerCase(nextChar));
+                }
+                prevUpper = Character.isUpperCase(nextChar);
+            } else if (Character.isUpperCase(c) && !prevUpper) {
+                alias.append(Character.toLowerCase(c));
+                prevUpper = true;
+            } else {
+                prevUpper = Character.isUpperCase(c);
+            }
+        }
+        String baseAlias = alias.isEmpty() ? unquotedName.toLowerCase(java.util.Locale.ENGLISH) : alias.toString();
+        String result = baseAlias;
+        for (int index = 1; aliasChecker.test(result); index++) {
+            result = baseAlias + index;
+        }
+        return result;
     }
 
     @Nullable
@@ -210,6 +253,10 @@ public class SQLQueryCompletionTextProvider implements SQLQueryCompletionItemVis
     }
 
     private boolean objectBelongsToTheActiveContext(@NotNull DBSObject object) {
+        if (object instanceof DBSAlias && object.getParentObject() != null
+            && "PUBLIC".equalsIgnoreCase(object.getParentObject().getName())) {
+            return true;
+        }
         return object.getParentObject() instanceof DBSObjectContainer objectContainer &&
             this.queryCompletionContext.getExposedContexts().contains(objectContainer);
     }
