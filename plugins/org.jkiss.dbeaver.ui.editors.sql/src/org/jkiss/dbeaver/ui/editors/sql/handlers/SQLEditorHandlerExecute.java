@@ -20,6 +20,8 @@ import org.eclipse.core.commands.AbstractHandler;
 import org.eclipse.core.commands.ExecutionEvent;
 import org.eclipse.core.commands.ExecutionException;
 import org.eclipse.core.runtime.NullProgressMonitor;
+import org.eclipse.swt.SWT;
+import org.eclipse.swt.widgets.Event;
 import org.eclipse.ui.handlers.HandlerUtil;
 import org.jkiss.code.NotNull;
 import org.jkiss.code.Nullable;
@@ -34,6 +36,7 @@ import org.jkiss.dbeaver.model.struct.DBSObject;
 import org.jkiss.dbeaver.ui.actions.exec.SQLNativeExecutorDescriptor;
 import org.jkiss.dbeaver.ui.actions.exec.SQLNativeExecutorRegistry;
 import org.jkiss.dbeaver.ui.actions.exec.SQLScriptExecutor;
+import org.jkiss.dbeaver.ui.controls.resultset.IResultSetController;
 import org.jkiss.dbeaver.ui.dialogs.MessageBoxBuilder;
 import org.jkiss.dbeaver.ui.dialogs.Reply;
 import org.jkiss.dbeaver.ui.editors.sql.SQLEditor;
@@ -61,6 +64,18 @@ public class SQLEditorHandlerExecute extends AbstractHandler {
                 editor.processSQL(false, false);
                 break;
             case SQLEditorCommands.CMD_EXECUTE_STATEMENT_NEW:
+                // When triggered via keyboard shortcut while focus is in the results viewer, refresh active results instead
+                if (event.getTrigger() instanceof Event swtEvent
+                    && swtEvent.type == SWT.KeyDown
+                    && editor.getTextViewer() != null
+                    && editor.getTextViewer().getTextWidget() != null
+                    && !editor.getTextViewer().getTextWidget().isFocusControl()) {
+                    IResultSetController rsc = editor.getResultSetController();
+                    if (rsc != null) {
+                        rsc.refreshData(null);
+                        break;
+                    }
+                }
                 editor.processSQL(true, false);
                 break;
             case SQLEditorCommands.CMD_EXECUTE_SCRIPT:
